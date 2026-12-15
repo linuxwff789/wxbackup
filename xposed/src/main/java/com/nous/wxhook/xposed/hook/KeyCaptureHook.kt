@@ -92,7 +92,7 @@ object KeyCaptureHook {
             XposedBridge.log("$TAG ContentProvider failed: ${e.message}")
         }
 
-        XposedBridge.log("$TAG KEY_CAPTURED key=$keyHex pageSize=$pageSize version=$version")
+        XposedBridge.log("$TAG KEY_CAPTURED len=${keyHex.length / 2}B pageSize=$pageSize version=$version")
     }
 
     fun getLastKey(): String? = if (keyCaptured) "captured" else null

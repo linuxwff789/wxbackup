@@ -13,6 +13,12 @@ object MessageParser {
 
     private const val TAG = "wxhook:Parser"
 
+    // XmlPullParserFactory/实例都较重：按线程复用，避免每条消息都新建一套（列表滚动时很敏感）
+    private val parserFactory: XmlPullParserFactory by lazy { XmlPullParserFactory.newInstance() }
+    private val parserPool = ThreadLocal<XmlPullParser>()
+    private fun newParser(): XmlPullParser =
+        parserPool.get() ?: parserFactory.newPullParser().also { parserPool.set(it) }
+
     // Message types
     const val TYPE_TEXT = 1
     const val TYPE_IMAGE = 3
@@ -96,7 +102,7 @@ object MessageParser {
         try {
             val xmlStart = content.indexOf("<?xml")
             val clean = if (xmlStart >= 0) content.substring(xmlStart) else content
-            val parser = XmlPullParserFactory.newInstance().newPullParser()
+            val parser = newParser()
             parser.setInput(StringReader(clean))
             var aesKey: String? = null
             var cdnUrl: String? = null
@@ -134,7 +140,7 @@ object MessageParser {
         try {
             val xmlStart = content.indexOf("<?xml")
             val clean = if (xmlStart >= 0) content.substring(xmlStart) else content
-            val parser = XmlPullParserFactory.newInstance().newPullParser()
+            val parser = newParser()
             parser.setInput(StringReader(clean))
             var voiceLength: String? = null
             var voiceFormat: String? = null
@@ -210,7 +216,7 @@ object MessageParser {
             if (xmlStart < 0) return ParsedMessage(TYPE_APP, typeDesc, content, subType)
             val cleanContent = content.substring(xmlStart)
 
-            val parser = XmlPullParserFactory.newInstance().newPullParser()
+            val parser = newParser()
             parser.setInput(StringReader(cleanContent))
             var currentTag = ""
             while (parser.eventType != XmlPullParser.END_DOCUMENT) {

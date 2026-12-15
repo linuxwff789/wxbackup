@@ -1,6 +1,7 @@
 package com.nous.wxhook.db
 
 import android.util.Log
+import com.nous.wxhook.core.command.ShellEscaper
 import com.nous.wxhook.root.RootGateways
 import java.io.File
 
@@ -33,21 +34,27 @@ object MergeEngine {
         val outputPath: String
     )
 
-    private fun prg(key: String) = """
-PRAGMA key='$key';
+    private fun prg(key: String): String {
+        val k = key.replace("'", "''")
+        return """
+PRAGMA key='$k';
 PRAGMA cipher_compatibility=3;
 PRAGMA cipher_page_size=1024;
 PRAGMA kdf_iter=4000;
 PRAGMA cipher_use_hmac=OFF;
 """.trimIndent()
+    }
 
     /** Write SQL to temp file, execute via su, return last output line. */
     private fun execSql(dbPath: String, sql: String, key: String): String {
         val tag = "${System.currentTimeMillis()}_${(1..9999).random()}"
         val sqlFile = File("/data/local/tmp/_mg_sql_$tag.sql")
         sqlFile.writeText(prg(key) + sql)
+        sqlFile.restrictPermissions()
         try {
-            val out = RootGateways.runQuiet("$SQLCIPHER '$dbPath' < '${sqlFile.absolutePath}' 2>/dev/null | tail -1").trim()
+            val out = RootGateways.runQuiet(
+                "$SQLCIPHER ${ShellEscaper.quote(dbPath)} < ${ShellEscaper.quote(sqlFile.absolutePath)} 2>/dev/null | tail -1"
+            ).trim()
             return out
         } finally { sqlFile.delete() }
     }
@@ -75,45 +82,63 @@ PRAGMA cipher_use_hmac=OFF;
 
         // Copy base to output
         if (baseDbPath != outputPath) {
-            RootGateways.run("cp '$baseDbPath' '$outputPath'")
+            RootGateways.run("cp ${ShellEscaper.quote(baseDbPath)} ${ShellEscaper.quote(outputPath)}")
         }
 
         // Phase 1: dump overlay as INSERT statements
         val tag = "${System.currentTimeMillis()}"
         val dumpFile = File("/data/local/tmp/_mg_dump_$tag.sql")
         val dumpSqlFile = File("/data/local/tmp/_mg_dump_script_$tag.sql")
+        val iorFile = File("/data/local/tmp/_mg_ior_$tag.sql")
+        val runSqlFile = File("/data/local/tmp/_mg_run_$tag.sql")
         try {
-            dumpSqlFile.writeText(prg(config.key) + """
+            dumpSqlFile.writeText(
+                prg(config.key) + """
 .mode insert message
 .output '${dumpFile.absolutePath}'
 SELECT * FROM message;
-""".trimIndent())
-            RootGateways.run("$SQLCIPHER '$overlayDbPath' < '${dumpSqlFile.absolutePath}' 2>/dev/null")
+""".trimIndent()
+            )
+            dumpSqlFile.restrictPermissions()
+            RootGateways.run(
+                "$SQLCIPHER ${ShellEscaper.quote(overlayDbPath)} < ${ShellEscaper.quote(dumpSqlFile.absolutePath)} 2>/dev/null"
+            )
             dumpSqlFile.delete()
 
             if (!dumpFile.exists() || dumpFile.length() < 10L) {
                 return MergeResult(overlayCount, 0, 0, listOf("Dump failed"), outputPath)
             }
 
-            // Phase 2: replace INSERT INTO → INSERT OR IGNORE INTO
-            val iorFile = File("/data/local/tmp/_mg_ior_$tag.sql")
-            dumpFile.readLines().forEach { line ->
-                if (line.startsWith("INSERT INTO message")) {
-                    iorFile.appendText(line.replace("INSERT INTO message", "INSERT OR IGNORE INTO message") + "\n")
+            // Phase 2: 流式把 INSERT INTO → INSERT OR IGNORE INTO（旧实现逐行 appendText 是 O(n²) I/O）
+            var insertCount = 0L
+            dumpFile.bufferedReader(Charsets.UTF_8, 64 * 1024).use { reader ->
+                iorFile.bufferedWriter(Charsets.UTF_8, 64 * 1024).use { writer ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.startsWith("INSERT INTO message")) {
+                            writer.write(line.replaceFirst("INSERT INTO message", "INSERT OR IGNORE INTO message"))
+                            writer.newLine()
+                            insertCount++
+                        }
+                    }
                 }
             }
-
-            val insertCount = iorFile.readLines().count { it.startsWith("INSERT") }
+            dumpFile.delete()
             Log.i(TAG, "Dumped $insertCount INSERT OR IGNORE statements")
-            if (insertCount == 0) {
+            if (insertCount == 0L) {
                 return MergeResult(overlayCount, 0, overlayCount, emptyList(), outputPath)
             }
 
-            // Phase 3: read IOR SQL into output DB
-            val runSqlFile = File("/data/local/tmp/_mg_run_$tag.sql")
-            runSqlFile.writeText(prg(config.key) + ".read '${iorFile.absolutePath}'\nSELECT changes();")
+            // Phase 3: 整体事务内执行，避免每条 INSERT 单独提交（慢且留下半合并状态）
+            iorFile.restrictPermissions()
+            runSqlFile.writeText(
+                prg(config.key) + "\nBEGIN;\n.read '${iorFile.absolutePath}'\nCOMMIT;\nSELECT changes();\n"
+            )
+            runSqlFile.restrictPermissions()
             val changes = try {
-                val out = RootGateways.runQuiet("$SQLCIPHER '$outputPath' < '${runSqlFile.absolutePath}' 2>/dev/null | tail -1").trim()
+                val out = RootGateways.runQuiet(
+                    "$SQLCIPHER ${ShellEscaper.quote(outputPath)} < ${ShellEscaper.quote(runSqlFile.absolutePath)} 2>/dev/null | tail -1"
+                ).trim()
                 out.toLongOrNull() ?: 0L
             } catch (e: Exception) { 0L }
 
@@ -131,8 +156,16 @@ SELECT * FROM message;
             Log.e(TAG, "Merge failed: ${e.message}")
             return MergeResult(0, 0, 0, listOf("Error: ${e.message}"), outputPath)
         } finally {
-            dumpFile.delete(); dumpSqlFile.delete(); File("/data/local/tmp/_mg_ior_$tag.sql").delete()
-            File("/data/local/tmp/_mg_run_$tag.sql").delete()
+            dumpFile.delete(); dumpSqlFile.delete(); iorFile.delete(); runSqlFile.delete()
+        }
+    }
+
+    private fun File.restrictPermissions() {
+        runCatching {
+            setReadable(false, false)
+            setReadable(true, true)
+            setWritable(false, false)
+            setWritable(true, true)
         }
     }
 

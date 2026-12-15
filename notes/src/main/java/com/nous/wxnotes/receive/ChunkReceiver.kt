@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.nous.wxshared.ForwardProtocol
+import com.nous.wxnotes.util.CallerGuard
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -20,19 +21,18 @@ class ChunkReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ForwardProtocol.ACTION_RECEIVE_CHUNK) return
+        if (!CallerGuard.isTrustedBroadcast(context, this, allowShellOrRoot = true)) {
+            android.util.Log.w(TAG, "rejected chunk broadcast from untrusted uid")
+            return
+        }
         // 大文件 Base64 解码 + 写盘不能占用广播主线程，否则会触发「Can't deliver broadcast」被杀
         val pending = goAsync()
-        var transferId: String? = null
         try {
-            transferId = handle(context, intent)
+            val transferId = handle(context, intent)
+            if (transferId != null) enqueue(context, transferId)
         } catch (_: Throwable) {
         } finally {
             pending.finish()
-        }
-        // WorkManager 初始化较慢，放到广播 finish 之后，避免拖住广播被系统杀进程
-        if (transferId != null) {
-            val id = transferId
-            Thread({ enqueue(context, id) }, "wxnotes-chunk-wm").start()
         }
     }
 
@@ -54,10 +54,17 @@ class ChunkReceiver : BroadcastReceiver() {
 
     private fun handle(context: Context, intent: Intent): String? {
         val json = intent.getStringExtra(ForwardProtocol.EXTRA_CHUNK_JSON) ?: return null
+        if (json.length > MAX_CHUNK_JSON_CHARS) return null
         val chunk = ForwardProtocol.MediaChunk.decode(json) ?: return null
-        if (chunk.transferId.isBlank() || chunk.total <= 0) return null
+        if (!isSafeTransferId(chunk.transferId)) return null
+        if (chunk.total !in 1..MAX_CHUNKS) return null
+        if (chunk.index !in 0 until chunk.total) return null
+        if (chunk.data.length > MAX_CHUNK_B64_CHARS) return null
 
-        val dir = File(File(context.filesDir, "imports/chunks"), chunk.transferId)
+        val chunksRoot = File(context.filesDir, "imports/chunks").apply { mkdirs() }
+        val dir = File(chunksRoot, chunk.transferId)
+        // 双保险：规范化路径必须仍在 chunks 目录下
+        if (dir.canonicalPath != File(chunksRoot.canonicalPath, chunk.transferId).path) return null
         if (!dir.exists() && !dir.mkdirs()) return null
         try {
             val bytes = android.util.Base64.decode(chunk.data, android.util.Base64.DEFAULT)
@@ -75,5 +82,15 @@ class ChunkReceiver : BroadcastReceiver() {
             return null
         }
         return chunk.transferId
+    }
+
+    companion object {
+        private const val TAG = "wxnotes:Chunk"
+        private const val MAX_CHUNKS = 10_000
+        private const val MAX_CHUNK_JSON_CHARS = 8 * 1024 * 1024
+        private const val MAX_CHUNK_B64_CHARS = 4 * 1024 * 1024
+        private val SAFE_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+        fun isSafeTransferId(id: String): Boolean = SAFE_ID.matches(id)
     }
 }

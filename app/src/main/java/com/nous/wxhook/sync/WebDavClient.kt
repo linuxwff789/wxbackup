@@ -11,12 +11,6 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import java.io.File
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 class WebDavClient(
     private val url: String,
@@ -24,22 +18,8 @@ class WebDavClient(
     private val pass: String,
 ) : CloudClient {
 
-    private val client: OkHttpClient by lazy {
-        val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {}
-            override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-        })
-        val sslContext = SSLContext.getInstance("TLS")
-        sslContext.init(null, trustAllCerts, SecureRandom())
-
-        OkHttpClient.Builder()
-            .sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as X509TrustManager)
-            .hostnameVerifier { _, _ -> true }
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .build()
-    }
+    // 使用系统默认 TLS 校验 + 全局共享连接池（不再信任任意证书）
+    private val client: OkHttpClient get() = SharedHttp.client
 
     private fun authHeader(): String {
         val credentials = "$user:$pass"
@@ -157,11 +137,11 @@ class WebDavClient(
                 .method("PROPFIND", requestBody)
                 .build()
 
-            val response = client.newCall(request).execute()
-            val responseBody = response.body?.string() ?: ""
-
-            if (response.code !in 200..299) {
-                return@withContext Result.failure(Exception("PROPFIND failed: ${response.code}"))
+            val (code, responseBody) = client.newCall(request).execute().use { response ->
+                response.code to (response.body?.string() ?: "")
+            }
+            if (code !in 200..299) {
+                return@withContext Result.failure(Exception("PROPFIND failed: $code"))
             }
 
             val files = mutableListOf<RemoteObject>()
@@ -200,9 +180,10 @@ class WebDavClient(
                 .header("Authorization", authHeader())
                 .put(body)
                 .build()
-            val response = client.newCall(request).execute()
-            if (response.code in 200..299) Result.success(RemoteObject(remote, local.length(), 0))
-            else Result.failure(Exception("PUT failed: ${response.code}"))
+            client.newCall(request).execute().use { response ->
+                if (response.code in 200..299) Result.success(RemoteObject(remote, local.length(), 0))
+                else Result.failure(Exception("PUT failed: ${response.code}"))
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -216,17 +197,18 @@ class WebDavClient(
                 .header("Authorization", authHeader())
                 .get()
                 .build()
-            val response = client.newCall(request).execute()
-            if (response.code in 200..299) {
-                response.body?.let { body ->
-                    val total = body.contentLength()
-                    body.byteStream().use { input ->
-                        DownloadStreamWriter.copy(input, local, total, onProgress)
+            client.newCall(request).execute().use { response ->
+                if (response.code in 200..299) {
+                    response.body?.let { body ->
+                        val total = body.contentLength()
+                        body.byteStream().use { input ->
+                            DownloadStreamWriter.copy(input, local, total, onProgress)
+                        }
                     }
+                    Result.success(Unit)
+                } else {
+                    Result.failure(Exception("GET failed: ${response.code}"))
                 }
-                Result.success(Unit)
-            } else {
-                Result.failure(Exception("GET failed: ${response.code}"))
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -241,9 +223,10 @@ class WebDavClient(
                 .header("Authorization", authHeader())
                 .delete()
                 .build()
-            val response = client.newCall(request).execute()
-            if (response.code in 200..299) Result.success(Unit)
-            else Result.failure(Exception("DELETE failed: ${response.code}"))
+            client.newCall(request).execute().use { response ->
+                if (response.code in 200..299) Result.success(Unit)
+                else Result.failure(Exception("DELETE failed: ${response.code}"))
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }

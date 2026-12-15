@@ -12,6 +12,7 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.SecureRandom
+import java.util.concurrent.Semaphore
 
 /**
  * 微信进程内的本地媒体服务器（仅 127.0.0.1）。
@@ -24,6 +25,25 @@ object MediaServer {
 
     private const val TAG = "[wxhook:Media]"
     private const val PREFIX = "/m/"
+    private const val MAX_HEADER_LINE = 8 * 1024
+    private val connLimit = Semaphore(16)
+
+    /** 只允许读取微信私有/外部数据目录下的文件，防止通过 token 越界读任意路径。 */
+    private fun isAllowedMediaFile(file: File): Boolean {
+        if (!file.isFile || !file.canRead()) return false
+        val path = try { file.canonicalPath } catch (_: Throwable) { return false }
+        val allowed = listOf(
+            "/data/data/com.tencent.mm/",
+            "/data/user/0/com.tencent.mm/",
+            "/data/user_de/0/com.tencent.mm/",
+            "/data_mirror/data_ce/null/0/com.tencent.mm/",
+            "/sdcard/Android/data/com.tencent.mm/",
+            "/storage/emulated/0/Android/data/com.tencent.mm/",
+            "/sdcard/Download/wxnotes/",
+            "/storage/emulated/0/Download/wxnotes/",
+        )
+        return allowed.any { path.startsWith(it) }
+    }
 
     private var server: ServerSocket? = null
     private var localServer: LocalServerSocket? = null
@@ -59,7 +79,13 @@ object MediaServer {
                     } catch (_: Throwable) {
                         break
                     }
-                    Thread({ handle(socket) }, "wxfwd-media-conn").apply {
+                    if (!connLimit.tryAcquire()) {
+                        try { socket.close() } catch (_: Throwable) {}
+                        continue
+                    }
+                    Thread({
+                        try { handle(socket) } finally { connLimit.release() }
+                    }, "wxfwd-media-conn").apply {
                         isDaemon = true
                         start()
                     }
@@ -85,7 +111,13 @@ object MediaServer {
                     } catch (_: Throwable) {
                         break
                     }
-                    Thread({ handleLocal(socket) }, "wxfwd-lss-conn").apply {
+                    if (!connLimit.tryAcquire()) {
+                        try { socket.close() } catch (_: Throwable) {}
+                        continue
+                    }
+                    Thread({
+                        try { handleLocal(socket) } finally { connLimit.release() }
+                    }, "wxfwd-lss-conn").apply {
                         isDaemon = true
                         start()
                     }
@@ -94,7 +126,7 @@ object MediaServer {
                 isDaemon = true
                 start()
             }
-            XposedBridge.log("$TAG local socket @$SOCKET_NAME ready token=$token")
+            XposedBridge.log("$TAG local socket @$SOCKET_NAME ready")
         } catch (e: Throwable) {
             XposedBridge.log("$TAG local socket start failed: ${e.message}")
         }
@@ -136,8 +168,12 @@ object MediaServer {
                 return
             }
             val realPath = URLDecoder.decode(path.removePrefix(expected), "UTF-8")
+            if (realPath.contains("\u0000")) {
+                writeStatus(socket.getOutputStream(), "403 Forbidden")
+                return
+            }
             val file = File(realPath)
-            if (!file.isFile || !file.canRead()) {
+            if (!isAllowedMediaFile(file)) {
                 writeStatus(socket.getOutputStream(), "404 Not Found")
                 return
             }
@@ -177,8 +213,13 @@ object MediaServer {
                 return
             }
             val realPath = URLDecoder.decode(path.removePrefix(expected), "UTF-8")
+            if (realPath.contains("\u0000")) {
+                out.write("ERR forbidden\n".toByteArray())
+                out.flush()
+                return
+            }
             val file = File(realPath)
-            if (!file.isFile || !file.canRead()) {
+            if (!isAllowedMediaFile(file)) {
                 out.write("ERR not found\n".toByteArray())
                 out.flush()
                 return
@@ -201,7 +242,10 @@ object MediaServer {
             val b = input.read()
             if (b < 0) return if (sb.isEmpty()) null else sb.toString()
             if (b == '\n'.code) break
-            if (b != '\r'.code) sb.append(b.toChar())
+            if (b != '\r'.code) {
+                if (sb.length >= MAX_HEADER_LINE) return null
+                sb.append(b.toChar())
+            }
         }
         return sb.toString()
     }

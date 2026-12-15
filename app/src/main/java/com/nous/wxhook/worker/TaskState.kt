@@ -20,7 +20,7 @@ data class TaskState(
     val startedAt: Long = 0,
     val finishedAt: Long = 0,
 ) {
-    val durationMs: Long get() = if (startedAt > 0) (finishedAt ?: System.currentTimeMillis()) - startedAt else 0
+    val durationMs: Long get() = if (startedAt > 0) ((if (finishedAt > 0) finishedAt else System.currentTimeMillis()) - startedAt) else 0
 
     fun summary(): String = buildString {
         append("$type $phase")

@@ -78,7 +78,7 @@ class NotesRepository(private val context: Context) {
         // 否则聚合窗口一过就会错误地新建一篇笔记，旧笔记里的缩略图永远不更新。
         val updateTarget = if (batch.update && batch.messages.size == 1) {
             val m0 = batch.messages[0]
-            messageDao.getByKeyPrefix("$talker|${m0.effectiveDedupeKey()}")
+            messageDao.getByKeyPrefix(escapeLikePrefix("$talker|${m0.effectiveDedupeKey()}"))
         } else null
         // 每次保存单独成篇（不再按会话时间窗口合并）；
         // 只有"补全原图/大图"这类单条更新才回到消息原本所属的笔记。
@@ -393,18 +393,30 @@ class NotesRepository(private val context: Context) {
         }
     }
 
-    private fun uniqueFile(dir: File, name: String): File {
-        var f = File(dir, name)
+    private fun uniqueFile(dir: File, rawName: String): File {
+        // 不信任协议里的文件名：去路径分隔符/控制字符/前导点，限制长度（保留末尾扩展名）
+        val cleaned = rawName.replace('\\', '/').substringAfterLast('/')
+            .replace(Regex("[\\u0000-\\u001f]"), "_").trim().trim('.')
+            .ifBlank { "media_${System.currentTimeMillis()}" }
+            .takeLast(120)
+        var f = File(dir, cleaned)
         if (!f.exists()) return f
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
+        val dot = cleaned.lastIndexOf('.')
+        val base = if (dot > 0) cleaned.substring(0, dot) else cleaned
+        val ext = if (dot > 0) cleaned.substring(dot) else ""
         var i = 1
         while (f.exists()) {
             f = File(dir, "$base-$i$ext")
             i++
         }
         return f
+    }
+
+    private fun escapeLikePrefix(prefix: String): String = buildString(prefix.length + 4) {
+        for (ch in prefix) {
+            if (ch == '!' || ch == '%' || ch == '_') append('!')
+            append(ch)
+        }
     }
 
     private fun isRealName(name: String): Boolean =

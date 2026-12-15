@@ -458,6 +458,18 @@ object WxDownloader {
         }
     }
 
+    private fun readLimited(input: java.io.InputStream, max: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (out.size() + n > max) throw java.io.IOException("response too large")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /** 不依赖 ImgInfo：直接走消息里的 cdnbigimgurl + aeskey 下载原图。 */
     fun downloadImageByCdn(
         ctx: Context?,
@@ -483,7 +495,7 @@ object WxDownloader {
                 conn.instanceFollowRedirects = true
                 val code = conn.responseCode
                 val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.use { it.readBytes() } ?: ByteArray(0)
+                    ?.use { readLimited(it, 32 * 1024 * 1024) } ?: ByteArray(0)
                 if (raw.isEmpty()) {
                     XposedBridge.log("$TAG cdn empty http=$code")
                 } else {
@@ -751,6 +763,8 @@ object WxDownloader {
         return try {
             // 首选：复用微信内部的 autoDownloadFile Runnable（无 UI，直接建 appattach 行 + CDN 下载）
             if (silentDownloadFile(ctx, talker, msgId, fileName, expectedSize, onDone)) {
+                // silentDownloadFile 内部用的是 file|talker|msgId 这把 key，外层 attachId key 必须释放
+                downloading.remove(key)
                 return true
             }
             // 兜底：微信真正触发文件下载的入口是 AppAttachNewDownloadUI：它内部依次做

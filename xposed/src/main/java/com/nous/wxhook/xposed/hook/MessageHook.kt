@@ -11,6 +11,9 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
 object MessageHook {
 
     private const val TAG = "[wxhook:Msg]"
+    private const val TARGET_PKG = "com.nous.wxhook"
+    /** 调试探针开关：开启后每条消息都会反射 dump 字段，仅用于适配新版本。 */
+    private const val DEBUG_DUMP_FIELDS = false
     private var appContext: Context? = null
 
     fun hook(lpparam: XC_LoadPackage.LoadPackageParam) {
@@ -43,7 +46,7 @@ object MessageHook {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         try {
                             val event = param.thisObject
-                            logFields(event, "SEND")
+                            if (DEBUG_DUMP_FIELDS) logFields(event, "SEND")
                             val talker = extractField(event, "talker")
                             val content = extractField(event, "content")
                             val type = extractInt(event, "type")
@@ -70,7 +73,7 @@ object MessageHook {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         try {
                             val event = param.thisObject
-                            logFields(event, "RECV")
+                            if (DEBUG_DUMP_FIELDS) logFields(event, "RECV")
                             val talker = extractField(event, "talker")
                             val content = extractField(event, "content")
                             val type = extractInt(event, "type")
@@ -95,8 +98,7 @@ object MessageHook {
                 XposedBridge.hookMethod(constructor, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         try {
-                            val obj = param.thisObject
-                            logFields(obj, "normsg.g")
+                            if (DEBUG_DUMP_FIELDS) logFields(param.thisObject, "normsg.g")
                         } catch (_: Throwable) {}
                     }
                 })
@@ -116,7 +118,9 @@ object MessageHook {
                 if (name.contains("insert", true) || name.contains("add", true) || name.contains("send", true)) {
                     XposedBridge.hookMethod(method, object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
-                            XposedBridge.log("$TAG MsgInfo.$name() -> ${param.result}")
+                            try {
+                                if (DEBUG_DUMP_FIELDS) XposedBridge.log("$TAG MsgInfo.$name() -> ${param.result}")
+                            } catch (_: Throwable) {}
                         }
                     })
                 }
@@ -190,6 +194,7 @@ object MessageHook {
         try {
             val ctx = appContext ?: return
             val intent = Intent("com.nous.wxhook.MESSAGE").apply {
+                setPackage(TARGET_PKG)
                 putExtra("talker", talker)
                 putExtra("content", content)
                 putExtra("type", type)

@@ -43,12 +43,17 @@ object AntiRecallHook {
 
     private fun hookRecallMethods(clazz: Class<*>, className: String) {
         for (method in clazz.declaredMethods) {
+            if (method.name == "<init>" || method.name == "<clinit>") continue
             if (method.name.contains("revoke", ignoreCase = true) ||
                 method.name.contains("recall", ignoreCase = true)) {
+                // 只拦截 void 方法：给非 void 方法塞 null 会让调用方直接 NPE。
+                if (method.returnType != Void.TYPE) continue
                 XposedBridge.hookMethod(method, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        XposedBridge.log("$TAG blocked recall: ${className}.${method.name}")
-                        param.result = null
+                        try {
+                            XposedBridge.log("$TAG blocked recall: ${className}.${method.name}")
+                            param.result = null
+                        } catch (_: Throwable) {}
                     }
                 })
                 XposedBridge.log("$TAG hooked: ${className}.${method.name}")
@@ -67,15 +72,8 @@ object AntiRecallHook {
                 "com.tencent.mm.autogen.events.RevokeMsgEvent", loader
             )
             // Block the revoke event by hooking its constructor
-            for (constructor in revokeEvent.constructors) {
-                XposedBridge.hookMethod(constructor, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        XposedBridge.log("$TAG blocked RevokeMsgEvent")
-                        // Don't call original - block the revoke
-                        param.result = null
-                    }
-                })
-            }
+            // 不能拦截构造函数（会留下半初始化对象导致宿主崩溃），这里只记录，不阻断。
+            XposedBridge.log("$TAG RevokeMsgEvent present (log-only)")
             XposedBridge.log("$TAG hooked RevokeMsgEvent to block recall")
         } catch (e: Throwable) {
             XposedBridge.log("$TAG RevokeMsgEvent not found: ${e.message}")
@@ -86,15 +84,7 @@ object AntiRecallHook {
             val revokeNative = XposedHelpers.findClass(
                 "com.tencent.mm.autogen.events.RevokeNativeMsgEvent", loader
             )
-            for (constructor in revokeNative.constructors) {
-                XposedBridge.hookMethod(constructor, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        XposedBridge.log("$TAG blocked RevokeNativeMsgEvent")
-                        param.result = null
-                    }
-                })
-            }
-            XposedBridge.log("$TAG hooked RevokeNativeMsgEvent")
+            XposedBridge.log("$TAG RevokeNativeMsgEvent present (log-only)")
         } catch (e: Throwable) {
             XposedBridge.log("$TAG RevokeNativeMsgEvent not found: ${e.message}")
         }

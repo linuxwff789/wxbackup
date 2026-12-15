@@ -18,8 +18,9 @@ class WxRootBinder : android.os.Binder(), IInterface {
         }
         return when (code) {
             TRANSACTION_EXEC -> {
-                val cmd = data.readString()
-                val result = Shell.cmd(cmd ?: "").exec()
+                val cmd = data.readString() ?: ""
+                val timeoutMs = try { data.readLong() } catch (_: Throwable) { 60_000L }
+                val result = Shell.cmd(withTimeout(cmd, timeoutMs)).exec()
                 reply?.writeNoException()
                 reply?.writeInt(result.code)
                 reply?.writeString(result.out.joinToString("\n"))
@@ -368,12 +369,25 @@ class WxRootBinder : android.os.Binder(), IInterface {
         const val TRANSACTION_READ_TAR_MEMBER_TO_PATH = android.os.IBinder.FIRST_CALL_TRANSACTION + 20
         private const val DESCRIPTOR = "com.nous.wxhook.root.libsu.WxRootBinder"
 
-        fun exec(shell: android.os.IBinder, command: String): ExecResult {
+        private val TIMEOUT_BIN: String? = listOf("/system/bin/timeout", "/system/xbin/timeout")
+            .firstOrNull { File(it).canExecute() }
+
+        /** 用 toybox timeout 包一层，让挂死的 tar/sqlcipher 在超时后真正被杀掉并返回 124。 */
+        private fun withTimeout(cmd: String, timeoutMs: Long): String {
+            val bin = TIMEOUT_BIN ?: return cmd
+            if (timeoutMs <= 0) return cmd
+            val secs = ((timeoutMs + 999) / 1000).coerceAtLeast(1)
+            val quoted = cmd.replace("'", "'\\''")
+            return "$bin -k 5s ${secs}s sh -c '$quoted'"
+        }
+
+        fun exec(shell: android.os.IBinder, command: String, timeoutMs: Long = 60_000L): ExecResult {
             val data = Parcel.obtain()
             val reply = Parcel.obtain()
             try {
                 data.writeInterfaceToken(DESCRIPTOR)
                 data.writeString(command)
+                data.writeLong(timeoutMs)
                 shell.transact(TRANSACTION_EXEC, data, reply, 0)
                 reply.readException()
                 val code = reply.readInt()

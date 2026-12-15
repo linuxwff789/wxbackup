@@ -1,3 +1,4 @@
+import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,6 +7,15 @@ plugins {
 
 import java.io.File
 import java.util.Base64
+
+val keystoreProps = Properties().apply {
+    val f = file("../keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val localStoreFile = keystoreProps.getProperty("storeFile") ?: "../release.keystore"
+val localStorePassword = keystoreProps.getProperty("storePassword") ?: ""
+val localKeyAlias = keystoreProps.getProperty("keyAlias") ?: "wxhook"
+val localKeyPassword = keystoreProps.getProperty("keyPassword") ?: ""
 
 android {
     namespace = "com.nous.wxhook"
@@ -40,10 +50,10 @@ android {
                 keyAlias = System.getenv("KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("KEY_PASSWORD") ?: ""
             } else {
-                storeFile = file("../release.keystore")
-                storePassword = "wxhook123"
-                keyAlias = "wxhook"
-                keyPassword = "wxhook123"
+                storeFile = file(localStoreFile)
+                storePassword = localStorePassword
+                keyAlias = localKeyAlias
+                keyPassword = localKeyPassword
             }
         }
     }

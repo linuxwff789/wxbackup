@@ -3,6 +3,7 @@ package com.nous.wxhook.sync
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import openlistbridge.Openlistbridge
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,17 +21,16 @@ class OpenListCloudClient(
     private val configJson: String,
 ) : CloudClient {
 
+    @Volatile
     private var handle: String? = null
+    private val handleLock = kotlinx.coroutines.sync.Mutex()
     private val TAG = "wxhook:OpenListCC"
-    private val httpClient: okhttp3.OkHttpClient by lazy {
-        okhttp3.OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .build()
-    }
+    private val httpClient: okhttp3.OkHttpClient get() = SharedHttp.client
 
     private suspend fun ensureHandle(): String {
-        if (handle == null) {
+        handle?.let { return it }
+        return handleLock.withLock {
+            handle?.let { return@withLock it }
             val result = withContext(Dispatchers.IO) {
                 Log.d(TAG, "creating driver: $driverType")
                 Openlistbridge.create(driverType, configJson)
@@ -41,10 +41,16 @@ class OpenListCloudClient(
                 Log.e(TAG, "driver create failed: $err")
                 throw Exception(err)
             }
-            handle = parsed.getJSONObject("data").getString("handle")
-            Log.i(TAG, "driver created, handle=${handle?.take(8)}...")
+            val created = parsed.getJSONObject("data").getString("handle")
+            handle = created
+            Log.i(TAG, "driver created, handle=${created.take(8)}...")
+            created
         }
-        return handle!!
+    }
+
+    private fun destroyHandle(h: String?) {
+        if (h.isNullOrBlank()) return
+        runCatching { Openlistbridge.destroy(h) }
     }
 
     private suspend fun call(method: String, vararg args: String): String {
@@ -83,7 +89,10 @@ class OpenListCloudClient(
             val parsed = JSONObject(r)
             if (!parsed.optBoolean("success", false))
                 throw Exception(parsed.optString("error", "create failed"))
-            handle = parsed.getJSONObject("data").getString("handle")
+            val created = parsed.getJSONObject("data").getString("handle")
+            val old = handle
+            handle = created
+            destroyHandle(old)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -132,17 +141,18 @@ class OpenListCloudClient(
                 val parsed = checkSuccess(r)
                 val url = parsed.getJSONObject("data").getString("url")
                 val request = okhttp3.Request.Builder().url(url).get().build()
-                val response = httpClient.newCall(request).execute()
-                if (response.code in 200..299) {
-                    response.body?.let { body ->
-                        val total = body.contentLength()
-                        body.byteStream().use { input ->
-                            DownloadStreamWriter.copy(input, local, total, onProgress)
+                httpClient.newCall(request).execute().use { response ->
+                    if (response.code in 200..299) {
+                        response.body?.let { body ->
+                            val total = body.contentLength()
+                            body.byteStream().use { input ->
+                                DownloadStreamWriter.copy(input, local, total, onProgress)
+                            }
                         }
+                        Result.success(Unit)
+                    } else {
+                        Result.failure(Exception("download failed: ${response.code}"))
                     }
-                    Result.success(Unit)
-                } else {
-                    Result.failure(Exception("download failed: ${response.code}"))
                 }
             } catch (e: Exception) {
                 Result.failure(e)
@@ -172,16 +182,20 @@ class OpenListCloudClient(
     }
 
     override suspend fun get(remotePath: String): Result<RemoteObject> {
+        // 当前 openlistbridge AAR (v0.3.4) 没有 get()/storage 方法，退化为列父目录再按路径匹配
         return withContext(Dispatchers.IO) {
             try {
-                val r = call("get", remotePath)
-                val parsed = checkSuccess(r)
-                val obj = parsed.getJSONObject("data")
-                Result.success(RemoteObject(
-                    path = obj.optString("path", ""),
-                    size = obj.optLong("size", 0),
-                    modTime = obj.optLong("modified_at", 0),
-                ))
+                val normalized = remotePath.trimEnd('/')
+                val parent = normalized.substringBeforeLast('/', "").ifBlank { "/" }
+                val targetName = normalized.substringAfterLast('/')
+                val listed = list(parent).getOrThrow()
+                val found = listed.firstOrNull {
+                    val n = it.path.trimEnd('/').substringAfterLast('/')
+                    (targetName.isNotBlank() && n == targetName) ||
+                        it.path.trimEnd('/') == normalized ||
+                        it.path.trimEnd('/').endsWith("/$targetName")
+                } ?: return@withContext Result.failure(Exception("not found: $remotePath"))
+                Result.success(found)
             } catch (e: Exception) {
                 Result.failure(e)
             }

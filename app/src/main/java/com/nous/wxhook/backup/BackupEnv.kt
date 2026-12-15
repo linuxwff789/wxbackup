@@ -1,6 +1,7 @@
 package com.nous.wxhook.backup
 
 import com.nous.wxhook.root.RootGateways
+import com.nous.wxhook.core.command.ShellEscaper
 import com.nous.wxhook.storage.WxHookPaths
 import android.util.Log
 import org.json.JSONObject
@@ -62,11 +63,13 @@ object BackupEnv {
 
     fun tarExtractCommand(archivePath: String, outputDir: String): String {
         val zstdPath = "$binDir/zstd"
+        val arc = ShellEscaper.quote(archivePath)
+        val out = ShellEscaper.quote(outputDir)
         return if (archivePath.endsWith(".tar.gz")) {
-            "tar -xzf \"$archivePath\" -C \"$outputDir\""
+            "tar -xzf $arc -C $out"
         } else {
             // toybox tar 无法在 PATH 中找到 zstd，必须用绝对路径
-            "tar -I '$zstdPath' -xf \"$archivePath\" -C \"$outputDir\""
+            "tar -I ${ShellEscaper.quote(zstdPath)} -xf $arc -C $out"
         }
     }
 

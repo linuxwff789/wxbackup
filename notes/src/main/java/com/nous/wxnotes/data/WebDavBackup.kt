@@ -183,19 +183,23 @@ object WebDavBackup {
 
     // ── 极简 WebDAV 客户端（OkHttp：HttpURLConnection 不支持 PROPFIND/MKCOL） ──
 
-    private class Dav(val baseUrl: String, val user: String, val pass: String) {
-
-        private val auth = "Basic " + Base64.encodeToString(
-            "$user:$pass".toByteArray(Charsets.UTF_8), Base64.NO_WRAP
-        )
-
-        private val client = okhttp3.OkHttpClient.Builder()
+    private val sharedClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
             .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    private class Dav(val baseUrl: String, val user: String, val pass: String) {
+
+        private val auth = "Basic " + Base64.encodeToString(
+            "$user:$pass".toByteArray(Charsets.UTF_8), Base64.NO_WRAP
+        )
+
+        private val client: okhttp3.OkHttpClient get() = sharedClient
 
         private fun resolve(remote: String): String {
             val base = baseUrl.trim().trimEnd('/')

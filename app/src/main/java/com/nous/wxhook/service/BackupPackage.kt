@@ -3,6 +3,8 @@ package com.nous.wxhook.service
 import org.json.JSONArray
 import org.json.JSONObject
 import com.nous.wxhook.root.RootGateways
+import com.nous.wxhook.backup.TarPathGuard
+import com.nous.wxhook.core.command.ShellEscaper
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -127,8 +129,9 @@ object BackupPackage {
      */
     fun extract(packagePath: String, extractDir: String): Boolean {
         return try {
+            if (!TarPathGuard.isArchiveSafe(packagePath)) return false
             RootGateways.run(
-                "mkdir -p \"$extractDir\" && tar xzf \"$packagePath\" -C \"$extractDir\" 2>/dev/null",
+                "mkdir -p ${ShellEscaper.quote(extractDir)} && tar xzf ${ShellEscaper.quote(packagePath)} -C ${ShellEscaper.quote(extractDir)} 2>/dev/null",
                 60_000
             ).ok
         } catch (_: Exception) { false }

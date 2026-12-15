@@ -163,7 +163,7 @@ static void oct(uint64_t v, char* p, size_t n) {
     while (n--) { p[n] = '0' + (v & 7); v >>= 3; }
 }
 
-static void fill_header(ustar_header* h, const char* name, uint64_t size, mode_t mode, char type) {
+static bool fill_header(ustar_header* h, const char* name, uint64_t size, mode_t mode, char type) {
     memset(h, 0, sizeof(*h));
     size_t nl = strlen(name);
     if (nl <= 100) {
@@ -176,9 +176,9 @@ static void fill_header(ustar_header* h, const char* name, uint64_t size, mode_t
             if (name[i] == '/' && i <= 155 && nl - i - 1 <= 100) split = i;
         }
         if (split == 0) {
-            // No valid split found; use first 100 chars for name
-            memcpy(h->name, name, 100);
-            return;
+            // 旧实现会截断路径并提前 return（header 不完整 → 坏包）。路径过长直接失败，绝不写坏归档。
+            __android_log_print(ANDROID_LOG_ERROR, "wxhook:archive", "tar path too long (%zu): %s", nl, name);
+            return false;
         }
         memcpy(h->prefix, name, split);
         memcpy(h->name, name + split + 1, nl - split - 1);
@@ -195,29 +195,44 @@ static void fill_header(ustar_header* h, const char* name, uint64_t size, mode_t
     unsigned ck = 0;
     for (size_t i = 0; i < 512; i++) ck += (i >= 148 && i < 156) ? ' ' : ((const unsigned char*)h)[i];
     oct(ck, h->chksum, 7); h->chksum[7] = ' ';
+    return true;
 }
 
 static bool write_entry(TarWriter* tw, const char* src, const char* arc) {
     struct stat st;
     if (lstat(src, &st) != 0) { __android_log_print(ANDROID_LOG_ERROR, "wxhook:archive", "lstat %s: %s", src, strerror(errno)); return false; }
+    // 符号链接/设备等特殊文件不能按普通文件大小写；跳过（返回 false 让上层把"有文件被跳过"当作失败）
+    if (S_ISLNK(st.st_mode)) {
+        __android_log_print(ANDROID_LOG_WARN, "wxhook:archive", "skip symlink %s", src);
+        return false;
+    }
+    bool isDir = S_ISDIR(st.st_mode);
+    if (!isDir && !S_ISREG(st.st_mode)) {
+        __android_log_print(ANDROID_LOG_WARN, "wxhook:archive", "skip special file %s", src);
+        return false;
+    }
+    // 先打开源文件再写 header：旧实现先写 header 后 open，中途失败会让整条 tar 流错位
+    int fd = -1;
+    if (!isDir) {
+        fd = open(src, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) { __android_log_print(ANDROID_LOG_ERROR, "wxhook:archive", "open %s: %s", src, strerror(errno)); return false; }
+    }
     ustar_header hdr;
-    char type = S_ISDIR(st.st_mode) ? '5' : '0';
-    fill_header(&hdr, arc, type == '5' ? 0 : (uint64_t)st.st_size, st.st_mode, type);
+    bool headerOk = fill_header(&hdr, arc, isDir ? 0 : (uint64_t)st.st_size, st.st_mode, isDir ? '5' : '0');
+    if (!headerOk) { if (fd >= 0) close(fd); return false; }
     tw->write_block((const char*)&hdr);
-    if (type == '5') return true;
-    int fd = open(src, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) { __android_log_print(ANDROID_LOG_ERROR, "wxhook:archive", "open %s: %s", src, strerror(errno)); return false; }
+    if (isDir) return true;
     bool ok = tw->write_file_data(fd, st.st_size);
     close(fd);
     return ok;
 }
 
 static bool write_tree(TarWriter* tw, const char* dir_src, const char* dir_arc) {
-    ustar_header hdr;
-    fill_header(&hdr, dir_arc, 0, S_IFDIR | 0755, '5');
-    tw->write_block((const char*)&hdr);
     DIR* d = opendir(dir_src);
     if (!d) { __android_log_print(ANDROID_LOG_ERROR, "wxhook:archive", "opendir %s: %s", dir_src, strerror(errno)); return false; }
+    ustar_header hdr;
+    if (!fill_header(&hdr, dir_arc, 0, S_IFDIR | 0755, '5')) { closedir(d); return false; }
+    tw->write_block((const char*)&hdr);
     std::vector<std::string> entries;
     struct dirent* de;
     while ((de = readdir(d))) { if (de->d_name[0] == '.' && (de->d_name[1] == '\0' || (de->d_name[1] == '.' && de->d_name[2] == '\0'))) continue; entries.push_back(de->d_name); }
@@ -256,6 +271,10 @@ static int do_write_tar(const char* output, const char* pairs_path, int mode) {
         std::string arc(tab + 1);
         if (!arc.empty() && arc.back() == '\n') arc.pop_back();
         if (src.empty() || arc.empty() || arc.front() == '/') continue;
+        if (arc.find('\\') != std::string::npos || arc.find("..") != std::string::npos) {
+            __android_log_print(ANDROID_LOG_ERROR, "wxhook:archive", "reject unsafe arc path: %s", arc.c_str());
+            continue;
+        }
         pairs.emplace_back(std::move(src), std::move(arc));
     }
     fclose(pf);
@@ -290,7 +309,8 @@ static int do_write_tar(const char* output, const char* pairs_path, int mode) {
     if (!closed) return -4;
     write_progress(progress_path, pairs.size(), pairs.size());
     __android_log_print(ANDROID_LOG_INFO, "wxhook:archive", "done: %zu entries, %d skipped", pairs.size(), skipped);
-    return 0;
+    // 有文件缺失/读取失败时不能返回 0：上层会把部分缺失的包当成功保存（数据永久漏备份）
+    return skipped > 0 ? -5 : 0;
 }
 
 // ── JNI write ──
@@ -314,25 +334,7 @@ Java_com_nous_wxhook_backup_NativeArchive_writeTar(
 static int detect_compression(const char* path); // forward
 static std::string read_file_from_tar(const char* input, int comp, const char* target, size_t maxSize = 0) {
     FILE* f = fopen(input, "rb");
-    if (!f) { FILE* e = fopen("/sdcard/Download/wxhook_backup/debug_jni.log", "a"); if (e) { fprintf(e, "FOPEN FAILED: %s\n", input); fclose(e); } return ""; }
-
-    // Debug: fopen success
-    FILE* d1 = fopen("/sdcard/Download/wxhook_backup/debug_jni.log", "a");
-    if (d1) { fprintf(d1, "read_file_from_tar: enter input=%s comp=%d target=%s maxSize=%zu\n", input, comp, target, maxSize); fclose(d1); }
-
-    // Read entire compressed file into memory — avoids chunked-read hangs on FUSE
-    fseek(f, 0, SEEK_END);
-    long fsize = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (fsize <= 0) { fclose(f); return ""; }
-    char* compressed = (char*)malloc(fsize);
-    if (!compressed) { fclose(f); return ""; }
-    size_t nread = fread(compressed, 1, fsize, f);
-    fclose(f);
-    if (nread != (size_t)fsize) { free(compressed); return ""; }
-
-    const size_t OUT_SIZE = 512 * 1024;
-    char outbuf[OUT_SIZE];
+    if (!f) return "";
 
     struct TarReader {
         std::string result;
@@ -360,16 +362,17 @@ static std::string read_file_from_tar(const char* input, int comp, const char* t
             if (h->prefix[0]) { memcpy(path, h->prefix, 155); pl = 155; while (pl > 0 && (path[pl-1] == '\0' || path[pl-1] == ' ')) pl--; path[pl++] = '/'; }
             memcpy(path + pl, h->name, 100); size_t nl = 100; while (nl > 0 && (path[pl+nl-1] == '\0' || path[pl+nl-1] == ' ')) nl--; pl += nl;
             path[pl] = '\0';
-            static int header_count = 0;
-            if (header_count++ < 5 || strcmp(path, target) == 0) {
+            if (entries_scanned <= 5 || strcmp(path, target) == 0) {
                 __android_log_print(ANDROID_LOG_DEBUG, "wxhook:native",
-                    "header[%d]: path=%s size=%lu", header_count-1, path, (unsigned long)entry_size);
+                    "header[%d]: path=%s size=%lu", entries_scanned - 1, path, (unsigned long)entry_size);
             }
             if (strcmp(path, target) == 0) {
                 found = true;
                 __android_log_print(ANDROID_LOG_INFO, "wxhook:native", "FOUND target=%s entry_size=%lu", target, (unsigned long)entry_size);
-                if (h->typeflag == '0' || h->typeflag == '\0') {
-                    if (maxSize == 0) result.reserve((size_t)entry_size);
+                if ((h->typeflag == '0' || h->typeflag == '\0') && maxSize == 0) {
+                    // Cap the upfront allocation; entry_size comes from untrusted tar header.
+                    size_t cap = entry_size > (8u << 20) ? (8u << 20) : (size_t)entry_size;
+                    result.reserve(cap);
                 }
             }
             content_remaining = (off_t)entry_size;
@@ -378,7 +381,6 @@ static std::string read_file_from_tar(const char* input, int comp, const char* t
 
         void feed(const char* data, size_t size) {
             size_t off = 0;
-            // Prepend partial header from last call
             if (partial_len > 0) {
                 size_t need = 512 - partial_len;
                 size_t take = need < size ? need : size;
@@ -424,7 +426,6 @@ static std::string read_file_from_tar(const char* input, int comp, const char* t
                 }
                 // At a header boundary
                 if (off + 512 > size) {
-                    // Save partial header for next call
                     memcpy(partial, data + off, size - off);
                     partial_len = size - off;
                     break;
@@ -439,43 +440,58 @@ static std::string read_file_from_tar(const char* input, int comp, const char* t
     tr.target = target;
     tr.maxSize = maxSize;
 
-    auto scan = [&](const char* data, size_t size) { tr.feed(data, size); };
+    const size_t IN_BUF = 256 * 1024;
+    const size_t OUT_BUF = 64 * 1024;
+    std::vector<char> inbuf(IN_BUF);
+    std::vector<char> outbuf(OUT_BUF);
 
     if (comp == 1) {
         ZSTD_DCtx* dctx = ZSTD_createDCtx();
-        if (!dctx) { free(compressed); return ""; }
-        ZSTD_outBuffer ob = {outbuf, sizeof(outbuf), 0};
-        ZSTD_inBuffer ib = {compressed, (size_t)fsize, 0};
-        while (ib.pos < ib.size) {
-            ob.pos = 0;
-            size_t err = ZSTD_decompressStream(dctx, &ob, &ib);
-            if (ZSTD_isError(err)) { ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters); ib.pos = ib.size; break; }
-            if (ob.pos > 0) scan(outbuf, ob.pos);
-            if (tr.complete) break;
-            if (err == 0) break;
+        if (dctx) {
+            ZSTD_inBuffer ib = {inbuf.data(), 0, 0};
+            while (!tr.complete) {
+                if (ib.pos >= ib.size) {
+                    size_t n = fread(inbuf.data(), 1, inbuf.size(), f);
+                    if (n == 0) break;
+                    ib = {inbuf.data(), n, 0};
+                }
+                ZSTD_outBuffer ob = {outbuf.data(), outbuf.size(), 0};
+                size_t ret = ZSTD_decompressStream(dctx, &ob, &ib);
+                if (ZSTD_isError(ret)) break;
+                if (ob.pos > 0) tr.feed(outbuf.data(), ob.pos);
+            }
+            ZSTD_freeDCtx(dctx);
         }
-        ZSTD_freeDCtx(dctx);
     } else if (comp == 2) {
         z_stream strm;
         memset(&strm, 0, sizeof(strm));
-        if (inflateInit2(&strm, 15 | 16) != Z_OK) { free(compressed); return ""; }
-        strm.avail_in = (uInt)fsize;
-        strm.next_in = (Bytef*)compressed;
-        do {
-            strm.avail_out = sizeof(outbuf);
-            strm.next_out = (Bytef*)outbuf;
-            int ret = inflate(&strm, Z_NO_FLUSH);
-            if (ret == Z_STREAM_ERROR || ret == Z_DATA_ERROR) break;
-            size_t produced = sizeof(outbuf) - strm.avail_out;
-            if (produced > 0) scan(outbuf, produced);
-            if (tr.complete) break;
-            if (ret == Z_STREAM_END) break;
-        } while (strm.avail_out == 0);
-        inflateEnd(&strm);
+        if (inflateInit2(&strm, 15 | 16) == Z_OK) {
+            while (!tr.complete) {
+                if (strm.avail_in == 0) {
+                    size_t n = fread(inbuf.data(), 1, inbuf.size(), f);
+                    if (n == 0) break;
+                    strm.next_in = (Bytef*)inbuf.data();
+                    strm.avail_in = (uInt)n;
+                }
+                strm.next_out = (Bytef*)outbuf.data();
+                strm.avail_out = (uInt)outbuf.size();
+                int ret = inflate(&strm, Z_NO_FLUSH);
+                if (ret == Z_STREAM_ERROR || ret == Z_DATA_ERROR) break;
+                size_t produced = outbuf.size() - strm.avail_out;
+                if (produced > 0) tr.feed(outbuf.data(), produced);
+                if (ret == Z_STREAM_END) break;
+                if (ret == Z_BUF_ERROR && strm.avail_in == 0 && feof(f)) break;
+            }
+            inflateEnd(&strm);
+        }
+    } else {
+        while (!tr.complete) {
+            size_t n = fread(outbuf.data(), 1, outbuf.size(), f);
+            if (n == 0) break;
+            tr.feed(outbuf.data(), n);
+        }
     }
-    free(compressed);
-    FILE* d2 = fopen("/sdcard/Download/wxhook_backup/debug_jni.log", "a");
-    if (d2) { fprintf(d2, "read_file_from_tar: exit result_len=%zu found=%d complete=%d entries=%d\n", tr.result.size(), tr.found, tr.complete, tr.entries_scanned); fclose(d2); }
+    fclose(f);
     return tr.result;
 }
 
@@ -484,7 +500,11 @@ Java_com_nous_wxhook_backup_NativeArchive_readFileFromTar(
     JNIEnv* env, jobject, jstring archivePath_, jstring filePath_) {
     const char* archivePath = env->GetStringUTFChars(archivePath_, nullptr);
     const char* filePath = env->GetStringUTFChars(filePath_, nullptr);
-    if (!archivePath || !filePath) return env->NewStringUTF("");
+    if (!archivePath || !filePath) {
+        if (archivePath) env->ReleaseStringUTFChars(archivePath_, archivePath);
+        if (filePath) env->ReleaseStringUTFChars(filePath_, filePath);
+        return env->NewStringUTF("");
+    }
 
     int comp = detect_compression(archivePath);
     std::string result = read_file_from_tar(archivePath, comp, filePath);
@@ -501,7 +521,11 @@ Java_com_nous_wxhook_backup_NativeArchive_getFullArchiveRowId(
     JNIEnv* env, jobject, jstring archivePath_, jstring hash_) {
     const char* archivePath = env->GetStringUTFChars(archivePath_, nullptr);
     const char* hash = env->GetStringUTFChars(hash_, nullptr);
-    if (!archivePath || !hash) return 0;
+    if (!archivePath || !hash) {
+        if (archivePath) env->ReleaseStringUTFChars(archivePath_, archivePath);
+        if (hash) env->ReleaseStringUTFChars(hash_, hash);
+        return 0;
+    }
     __android_log_print(ANDROID_LOG_INFO, "wxhook:native", "getFullArchiveRowId path=%s hash=%s", archivePath, hash);
     // Also write to file for debugging
     FILE* dbg = fopen("/sdcard/Download/wxhook_backup/debug_jni.log", "a");
@@ -544,7 +568,11 @@ Java_com_nous_wxhook_backup_NativeArchive_getTarSqlMaxRowId(
     JNIEnv* env, jobject, jstring archivePath_, jstring filePath_) {
     const char* archivePath = env->GetStringUTFChars(archivePath_, nullptr);
     const char* filePath = env->GetStringUTFChars(filePath_, nullptr);
-    if (!archivePath || !filePath) return 0;
+    if (!archivePath || !filePath) {
+        if (archivePath) env->ReleaseStringUTFChars(archivePath_, archivePath);
+        if (filePath) env->ReleaseStringUTFChars(filePath_, filePath);
+        return 0;
+    }
     int comp = detect_compression(archivePath);
     std::string tail = read_file_from_tar(archivePath, comp, filePath, 4096);
     env->ReleaseStringUTFChars(archivePath_, archivePath);
@@ -566,8 +594,8 @@ static std::string list_tar_contents(const char* input, int comp) {
     if (!f) { FILE* e = fopen("/sdcard/Download/wxhook_backup/debug_jni.log", "a"); if (e) { fprintf(e, "FOPEN FAILED: %s\n", input); fclose(e); } return ""; }
 
     const size_t BUF = 256 * 1024;
-    char inbuf[BUF];
-    char outbuf[2 * BUF];
+    std::vector<char> inbuf(BUF);
+    std::vector<char> outbuf(2 * BUF);
     std::string result;
 
     auto collect = [&](const char* data, size_t size) {
@@ -592,17 +620,17 @@ static std::string list_tar_contents(const char* input, int comp) {
     if (comp == 1) {
         ZSTD_DCtx* dctx = ZSTD_createDCtx();
         if (!dctx) { fclose(f); return ""; }
-        ZSTD_outBuffer ob = {outbuf, sizeof(outbuf), 0};
-        ZSTD_inBuffer ib = {inbuf, 0, 0};
+        ZSTD_outBuffer ob = {outbuf.data(), outbuf.size(), 0};
+        ZSTD_inBuffer ib = {inbuf.data(), 0, 0};
         while (true) {
-            ib.size = fread(inbuf, 1, sizeof(inbuf), f); ib.pos = 0;
+            ib.size = fread(inbuf.data(), 1, inbuf.size(), f); ib.pos = 0;
             if (ferror(f)) break;
             bool last = feof(f) != 0;
             while (true) {
                 ob.pos = 0;
                 size_t err = ZSTD_decompressStream(dctx, &ob, &ib);
                 if (ZSTD_isError(err)) { ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters); ib.pos = ib.size; break; }
-                if (ob.pos > 0) (*scan)(outbuf, ob.pos);
+                if (ob.pos > 0) (*scan)(outbuf.data(), ob.pos);
                 if (last && err == 0) break;
                 if (ob.pos == 0 && ib.pos >= ib.size) break;
             }
@@ -613,15 +641,15 @@ static std::string list_tar_contents(const char* input, int comp) {
         z_stream strm; memset(&strm, 0, sizeof(strm));
         if (inflateInit2(&strm, 15 | 16) != Z_OK) { fclose(f); return ""; }
         while (true) {
-            strm.avail_in = fread(inbuf, 1, sizeof(inbuf), f); strm.next_in = (Bytef*)inbuf;
+            strm.avail_in = fread(inbuf.data(), 1, inbuf.size(), f); strm.next_in = (Bytef*)inbuf.data();
             if (ferror(f)) break;
             bool last = feof(f) != 0;
             do {
-                strm.avail_out = sizeof(outbuf); strm.next_out = (Bytef*)outbuf;
+                strm.avail_out = (uInt)outbuf.size(); strm.next_out = (Bytef*)outbuf.data();
                 int ret = inflate(&strm, Z_NO_FLUSH);
                 if (ret == Z_STREAM_ERROR || ret == Z_DATA_ERROR) break;
-                size_t produced = sizeof(outbuf) - strm.avail_out;
-                if (produced > 0) (*scan)(outbuf, produced);
+                size_t produced = outbuf.size() - strm.avail_out;
+                if (produced > 0) (*scan)(outbuf.data(), produced);
                 if (ret == Z_STREAM_END) { last = true; break; }
             } while (strm.avail_out == 0);
             if (last) break;
@@ -669,8 +697,8 @@ Java_com_nous_wxhook_backup_NativeArchive_verifyTar(JNIEnv* env, jobject, jstrin
 
     // Streaming decompress: count entries by scanning decompressed 512-byte blocks
     const size_t BUF = 256 * 1024;
-    char inbuf[BUF];
-    char outbuf[2 * BUF];
+    std::vector<char> inbuf(BUF);
+    std::vector<char> outbuf(2 * BUF);
 
     // We'll pass decompressed blocks through a 512-byte block scanner
     bool ok = true;
@@ -712,10 +740,10 @@ Java_com_nous_wxhook_backup_NativeArchive_verifyTar(JNIEnv* env, jobject, jstrin
     if (comp == 1) { // zstd
         ZSTD_DCtx* dctx = ZSTD_createDCtx();
         if (!dctx) { fclose(f); env->ReleaseStringUTFChars(input_, input); return -1; }
-        ZSTD_outBuffer ob = {outbuf, sizeof(outbuf), 0};
-        ZSTD_inBuffer ib = {inbuf, 0, 0};
+        ZSTD_outBuffer ob = {outbuf.data(), outbuf.size(), 0};
+        ZSTD_inBuffer ib = {inbuf.data(), 0, 0};
         while (true) {
-            ib.size = fread(inbuf, 1, sizeof(inbuf), f);
+            ib.size = fread(inbuf.data(), 1, inbuf.size(), f);
             ib.pos = 0;
             if (ferror(f)) { ok = false; break; }
             bool last = feof(f) != 0;
@@ -723,7 +751,7 @@ Java_com_nous_wxhook_backup_NativeArchive_verifyTar(JNIEnv* env, jobject, jstrin
                 ob.pos = 0;
                 size_t err = ZSTD_decompressStream(dctx, &ob, &ib);
                 if (ZSTD_isError(err)) { ok = false; break; }
-                if (ob.pos > 0) scan_tar_blocks(outbuf, ob.pos);
+                if (ob.pos > 0) scan_tar_blocks(outbuf.data(), ob.pos);
                 if (last && err == 0) break;
                 if (ob.pos == 0 && ib.pos >= ib.size) break;
             }
@@ -736,17 +764,17 @@ Java_com_nous_wxhook_backup_NativeArchive_verifyTar(JNIEnv* env, jobject, jstrin
         memset(&strm, 0, sizeof(strm));
         if (inflateInit2(&strm, 15 | 16) != Z_OK) { fclose(f); env->ReleaseStringUTFChars(input_, input); return -1; }
         while (true) {
-            strm.avail_in = fread(inbuf, 1, sizeof(inbuf), f);
-            strm.next_in = (Bytef*)inbuf;
+            strm.avail_in = fread(inbuf.data(), 1, inbuf.size(), f);
+            strm.next_in = (Bytef*)inbuf.data();
             if (ferror(f)) { ok = false; break; }
             bool last = feof(f) != 0;
             do {
-                strm.avail_out = sizeof(outbuf);
-                strm.next_out = (Bytef*)outbuf;
+                strm.avail_out = (uInt)outbuf.size();
+                strm.next_out = (Bytef*)outbuf.data();
                 int ret = inflate(&strm, Z_NO_FLUSH);
                 if (ret == Z_STREAM_ERROR || ret == Z_DATA_ERROR) { ok = false; break; }
-                size_t produced = sizeof(outbuf) - strm.avail_out;
-                if (produced > 0) scan_tar_blocks(outbuf, produced);
+                size_t produced = outbuf.size() - strm.avail_out;
+                if (produced > 0) scan_tar_blocks(outbuf.data(), produced);
                 if (ret == Z_STREAM_END) { last = true; break; }
             } while (strm.avail_out == 0);
             if (!ok) break;
@@ -755,9 +783,9 @@ Java_com_nous_wxhook_backup_NativeArchive_verifyTar(JNIEnv* env, jobject, jstrin
         inflateEnd(&strm);
     } else { // raw tar
         while (true) {
-            size_t n = fread(inbuf, 1, sizeof(inbuf), f);
+            size_t n = fread(inbuf.data(), 1, inbuf.size(), f);
             if (n == 0) break;
-            scan_tar_blocks(inbuf, n);
+            scan_tar_blocks(inbuf.data(), n);
         }
     }
     fclose(f);

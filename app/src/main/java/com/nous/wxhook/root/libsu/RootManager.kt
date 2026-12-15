@@ -49,7 +49,8 @@ object RootManager {
     }
 
     suspend fun ensureConnected(context: Context): Boolean = withContext(Dispatchers.IO) {
-        // Always attempt fresh bind — cached proxy may be dead
+        // 已绑定且代理存活时直接复用；旧实现每次调用都重新 bind，泄漏连接并拖慢所有 root 操作
+        if (bound && service != null) return@withContext true
         val latch = synchronized(bindLock) {
             if (!binding) {
                 binding = true
@@ -86,12 +87,12 @@ object RootManager {
         withContext(Dispatchers.IO) {
             val binder = service ?: return@withContext CommandResult(-1, "", "RootService not bound")
             try {
-                val result = WxRootBinder.exec(binder, command)
+                val result = WxRootBinder.exec(binder, command, timeoutMs)
                 CommandResult(
                     exitCode = result.code,
                     stdout = result.out.joinToString("\n"),
                     stderr = result.err.joinToString("\n"),
-                    timedOut = false,
+                    timedOut = result.code == 124,
                 )
             } catch (e: Exception) {
                 CommandResult(-1, "", e.toString())

@@ -20,6 +20,8 @@ import java.util.Date
 import java.util.Locale
 
 class SyncService : Service() {
+    private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+
     companion object {
         private const val CHANNEL_ID = "wxhook_sync"
         private const val NOTIFICATION_ID = 1003
@@ -43,9 +45,16 @@ class SyncService : Service() {
     }
 
     private fun startSync() {
+        // 同一时刻只允许一个同步任务（定时闹钟 + 手动触发可能并发）
+        if (!running.compareAndSet(false, true)) return
         // 定时闹钟可在未打开界面时冷启动服务，必须先使用本应用可写的私有目录。
         BackupEnv.filesDirPath = filesDir.absolutePath
-        try { startForeground(NOTIFICATION_ID, createNotification("同步中...")) } catch (_: Exception) {}
+        try {
+            startForeground(NOTIFICATION_ID, createNotification("同步中..."))
+        } catch (e: Exception) {
+            android.util.Log.e("wxhook:Sync", "startForeground failed: ${e.message}")
+        }
+        try {
         Thread {
             val startTime = System.currentTimeMillis()
             val tag = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault()).format(java.util.Date())
@@ -113,8 +122,14 @@ class SyncService : Service() {
                 } else {
                     stopSelfAfter(3000)
                 }
+            } finally {
+                running.set(false)
             }
         }.start()
+        } catch (t: Throwable) {
+            running.set(false)
+            throw t
+        }
     }
 
     private fun sendResult(ok: Boolean, msg: String) {

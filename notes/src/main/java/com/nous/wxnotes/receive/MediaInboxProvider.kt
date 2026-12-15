@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.nous.wxnotes.util.CallerGuard
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -41,14 +42,20 @@ class MediaInboxProvider : ContentProvider() {
     ): Int = 0
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        val ctx0 = context ?: throw FileNotFoundException("no context")
+        if (!CallerGuard.isTrustedBinder(ctx0, allowShellOrRoot = true)) {
+            throw SecurityException("wxnotes inbox: untrusted caller uid=${android.os.Binder.getCallingUid()}")
+        }
         if (!mode.contains('w')) throw FileNotFoundException("read-only provider")
         val name = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
         if (name.isBlank() || name.contains("..") || name.contains('/') || name.contains('\\')) {
             throw FileNotFoundException("bad name: $name")
         }
-        val ctx = context ?: throw FileNotFoundException("no context")
-        val dir = File(ctx.filesDir, "inbox").apply { mkdirs() }
+        val dir = File(ctx0.filesDir, "inbox").apply { mkdirs() }
         val f = File(dir, name)
+        if (f.canonicalFile.parentFile?.canonicalPath != dir.canonicalPath) {
+            throw FileNotFoundException("bad name: $name")
+        }
         return ParcelFileDescriptor.open(
             f,
             ParcelFileDescriptor.MODE_CREATE or

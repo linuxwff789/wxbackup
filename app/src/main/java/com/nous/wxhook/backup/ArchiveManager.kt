@@ -2,6 +2,7 @@ package com.nous.wxhook.backup
 
 import android.util.Log
 import com.nous.wxhook.root.RootGateways
+import com.nous.wxhook.core.command.ShellEscaper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -466,6 +467,10 @@ object ArchiveManager {
         val dirs = target.listFiles() ?: emptyArray()
         val existing = dirs.firstOrNull { it.isDirectory && File(it, "db_state.json").exists() }
         if (existing == null) {
+            if (!TarPathGuard.isArchiveSafe(archive.path)) {
+                Log.e(TAG, "ensureExtracted: 归档包含非法路径，拒绝解包: ${archive.path}")
+                return null
+            }
             RootGateways.run("rm -rf '${target.absolutePath}' && mkdir -p '${target.absolutePath}'", 30_000)
             val result = RootGateways.run(BackupEnv.tarExtractCommand(archive.path, target.absolutePath), 600_000)
             if (!result.isSuccess) {
@@ -521,13 +526,18 @@ object ArchiveManager {
         val cached = phoneStatsCache
         if (cached != null && now - phoneStatsTime < PHONE_STATS_TTL) return cached
         val pw = password ?: getSelectedArchive()?.password ?: "e9cd2ae"
-        val pws = "PRAGMA key='$pw';PRAGMA cipher_compatibility=3;PRAGMA cipher_page_size=1024;PRAGMA kdf_iter=4000;PRAGMA cipher_use_hmac=OFF;"
+        // SQL 内单引号转义 + 整个 SQL 作为单个 shell 参数转义，归档配置里的密码再也不能注入命令
+        val sqlPw = pw.replace("'", "''")
+        val pws = "PRAGMA key='$sqlPw';PRAGMA cipher_compatibility=3;PRAGMA cipher_page_size=1024;PRAGMA kdf_iter=4000;PRAGMA cipher_use_hmac=OFF;"
+        val sqlArg = ShellEscaper.quote(
+            "$pws SELECT count(*) FROM message;SELECT coalesce(min(rowid),0) FROM message;SELECT coalesce(max(rowid),0) FROM message;"
+        )
         // sqlcipher 必须用 App 自带 bin（/data/local/tmp/wxhook_bin），不能依赖 Termux 路径
         val bin = BackupEnv.binDir
         val r = RootGateways.runQuiet(
-            "cd $bin && " +
-            "export LD_LIBRARY_PATH=$bin && " +
-            "./sqlcipher '$PHONE_DB_PATH' \"$pws SELECT count(*) FROM message;SELECT coalesce(min(rowid),0) FROM message;SELECT coalesce(max(rowid),0) FROM message;\" 2>/dev/null | tail -3",
+            "cd ${ShellEscaper.quote(bin)} && " +
+            "export LD_LIBRARY_PATH=${ShellEscaper.quote(bin)} && " +
+            "./sqlcipher ${ShellEscaper.quote(PHONE_DB_PATH)} $sqlArg 2>/dev/null | tail -3",
             60_000
         )
         val dbLines = r.lines().filter { it.isNotBlank() && it.all { c -> c.isDigit() } }.takeLast(3)

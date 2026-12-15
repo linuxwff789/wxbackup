@@ -50,22 +50,26 @@ object RestoreEngine {
     fun replaceDb(mergedDbPath: String, password: String, owner: String = wechatOwner()): Boolean {
         Log.i(TAG, "replaceDb: $mergedDbPath -> $PHONE_DB (owner=$owner)")
 
-        // 1. Write DB via dd (faster than cp for large files)
-        val ddResult = RootGateways.run(
-            "dd if='$mergedDbPath' of='$PHONE_DB' bs=4M 2>&1",
+        // 1. 先复制到同目录临时文件、设好权限，再原子 rename 覆盖线上库。
+        //    中途失败/断电时原库保持完整，不会再出现半写坏的 EnMicroMsg.db。
+        val tmpDb = "$PHONE_DB.wxhook_tmp"
+        val copyResult = RootGateways.run(
+            "rm -f '$tmpDb' 2>/dev/null; cp '$mergedDbPath' '$tmpDb' && " +
+                "chown $owner '$tmpDb' && chmod 0600 '$tmpDb' && mv -f '$tmpDb' '$PHONE_DB' 2>&1",
             300_000
         )
-        if (!ddResult.isSuccess) {
-            Log.e(TAG, "replaceDb: dd failed: ${ddResult.stderr}")
+        if (!copyResult.isSuccess) {
+            Log.e(TAG, "replaceDb: atomic replace failed: ${copyResult.stderr}")
+            RootGateways.run("rm -f '$tmpDb' 2>/dev/null")
             return false
         }
-        Log.i(TAG, "replaceDb: dd write complete")
+        Log.i(TAG, "replaceDb: atomic replace complete")
 
-        // 2. Ownership and permissions
+        // 2. Ownership and permissions (rename keeps tmp's owner/mode, re-assert for safety)
         RootGateways.run("chown $owner '$PHONE_DB' 2>/dev/null")
         RootGateways.run("chmod 0600 '$PHONE_DB' 2>/dev/null")
 
-        // 3. Remove stale WAL/SHM
+        // 3. Remove stale WAL/SHM (旧库的 WAL 绝不能再套到新库上)
         RootGateways.run("rm -f '$PHONE_MM_DIR/EnMicroMsg.db-wal' 2>/dev/null")
         RootGateways.run("rm -f '$PHONE_MM_DIR/EnMicroMsg.db-shm' 2>/dev/null")
         RootGateways.run("rm -f '$PHONE_MM_DIR/EnMicroMsg.db.sm' 2>/dev/null")
@@ -100,6 +104,7 @@ object RestoreEngine {
         Log.i(TAG, "copyAttachments: from archive=$archivePath (owner=$owner)")
         // 与备份侧共用同一份目录清单（原来这里漏了 favorite/record，恢复永远补不回收藏）
         val attDirs = BackupEnv.ATTACHMENT_DIRS
+        var allOk = true
 
         for (dir in attDirs) {
             val src = "$archivePath/$dir"
@@ -117,6 +122,7 @@ object RestoreEngine {
             val r = RootGateways.run("cp -r -p '$src/.' '$dst/' 2>&1", 900_000)
             if (!r.isSuccess) {
                 Log.w(TAG, "copyAttachments: $dir cp 失败: ${r.stderr.take(200)}")
+                allOk = false
             }
 
             // Fix permissions（-exec ... + 批量执行，避免每个文件 fork 一次）
@@ -129,8 +135,8 @@ object RestoreEngine {
             Log.i(TAG, "copyAttachments: $dir 存档 $srcCount 个 → 手机 $dstCount 个")
         }
 
-        Log.i(TAG, "copyAttachments: complete")
-        return true
+        Log.i(TAG, "copyAttachments: complete (ok=$allOk)")
+        return allOk
     }
 
     // ── DB Merge ──
@@ -163,7 +169,7 @@ object RestoreEngine {
         // 独立 scratch：调用方解出来的 SQL/附件都在 /data/local/tmp/wxhook_restore 下，
         // 这里绝不能整目录 rm，否则把待合并的 SQL 一起删了
         val workDir = "/data/local/tmp/wxhook_restore/merge"
-        RootGateways.run("rm -rf $workDir && mkdir -p $workDir", 10_000)
+        RootGateways.run("rm -rf $workDir && mkdir -p $workDir && chmod 700 $workDir", 10_000)
         Log.i(TAG, "mergePhoneWithArchive: baseline=${baselineSql ?: "(none)"} incr=${incrSqlPaths.size} 个")
 
         // 1. 查询手机 DB 的 message/ImgInfo2 的 msgSvrId 集合 + max(id)（只读）
@@ -290,7 +296,7 @@ FNR==NR {
             appendLine("SELECT 'merged' AS stat, count(*) AS cnt FROM message;")
             appendLine(".quit")
         }
-        val sqlFile = "/data/local/tmp/wxhook_merge_${System.currentTimeMillis()}.sql"
+        val sqlFile = "$workDir/merge_${System.currentTimeMillis()}.sql"
         RootGateways.writeFile(sqlFile, script)
         progress?.invoke("🔗 合并数据库（手机 ∪ 存档）...")
         val r = RootGateways.run(

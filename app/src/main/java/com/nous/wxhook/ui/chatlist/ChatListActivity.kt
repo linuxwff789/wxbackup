@@ -17,6 +17,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textview.MaterialTextView
 import com.nous.wxhook.backup.NativeArchive
+import com.nous.wxhook.backup.WeChatSourceResolver
+import com.nous.wxhook.core.command.ShellEscaper
 import com.nous.wxhook.root.RootGateways
 import com.nous.wxhook.ui.M3
 import java.io.File
@@ -169,20 +171,21 @@ class ChatListActivity : AppCompatActivity() {
                     }
                     post { Toast.makeText(this, "正在重建数据库...", Toast.LENGTH_SHORT).show() }
                     val tmpDb = File(cacheDir, "browse_full_${tag}.db")
-                    val sqlDumpPath = "/data/local/tmp/browse_dump_${tag}.sql"
+                    val sqlDumpPath = "/data/local/tmp/browse_dump_${q(tag)}.sql"
                     // 用手管命令从 tar.zst 提取 .dump 到文件（不经过 Java 内存）
-                    RootGateways.run("rm -f $sqlDumpPath 2>/dev/null")
+                    RootGateways.run("rm -f ${q(sqlDumpPath)} 2>/dev/null")
+                    val member = "6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg_baseline.sql"
                     val extractCommand = if (opt.path.endsWith(".tar.gz")) {
-                        "tar -xzf '${opt.path}' --to-stdout '6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg_baseline.sql'"
+                        "tar -xzf ${q(opt.path)} --to-stdout ${q(member)}"
                     } else {
-                        "tar -I zstd -x -f '${opt.path}' --to-stdout '6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg_baseline.sql'"
+                        "tar -I zstd -x -f ${q(opt.path)} --to-stdout ${q(member)}"
                     }
-                    RootGateways.run("$extractCommand > $sqlDumpPath 2>/dev/null")
-                    if (RootGateways.runQuiet("test -s '$sqlDumpPath' && echo 1").trim() != "1") {
+                    RootGateways.run("$extractCommand > ${q(sqlDumpPath)} 2>/dev/null")
+                    if (RootGateways.runQuiet("test -s ${q(sqlDumpPath)} && echo 1").trim() != "1") {
                         post { emptyView.text = "备份不含数据库"; emptyView.visibility = View.VISIBLE; progressBar.visibility = View.GONE }; return@Thread
                     }
-                    RootGateways.run("$sc '${tmpDb.absolutePath}' < '$sqlDumpPath' 2>/dev/null")
-                    RootGateways.run("rm -f $sqlDumpPath 2>/dev/null")
+                    RootGateways.run("$sc ${q(tmpDb.absolutePath)} < ${q(sqlDumpPath)} 2>/dev/null")
+                    RootGateways.run("rm -f ${q(sqlDumpPath)} 2>/dev/null")
                     if (tmpDb.exists() && tmpDb.length() > 4096) {
                         currentDbPath = tmpDb.absolutePath; post { loadConversations() }
                     } else {
@@ -220,19 +223,20 @@ class ChatListActivity : AppCompatActivity() {
                 // 从全量备份重建基线 DB（用 tar 命令直接提取，避免 OOM）
                 post { Toast.makeText(this, "重建基线数据库...", Toast.LENGTH_SHORT).show() }
                 val baseDb = File(cacheDir, "browse_${baseTag}.db")
-                val sqlDumpPath = "/data/local/tmp/browse_dump_${baseTag}.sql"
-                RootGateways.run("rm -f $sqlDumpPath 2>/dev/null")
+                val sqlDumpPath = "/data/local/tmp/browse_dump_${q(baseTag)}.sql"
+                RootGateways.run("rm -f ${q(sqlDumpPath)} 2>/dev/null")
+                val baseMember = "6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg_baseline.sql"
                 val extractCommand = if (baseArchive.endsWith(".tar.gz")) {
-                    "tar -xzf '$baseArchive' --to-stdout '6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg_baseline.sql'"
+                    "tar -xzf ${q(baseArchive)} --to-stdout ${q(baseMember)}"
                 } else {
-                    "tar -I zstd -x -f '$baseArchive' --to-stdout '6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg_baseline.sql'"
+                    "tar -I zstd -x -f ${q(baseArchive)} --to-stdout ${q(baseMember)}"
                 }
-                RootGateways.run("$extractCommand > $sqlDumpPath 2>/dev/null")
-                if (RootGateways.runQuiet("test -s '$sqlDumpPath' && echo 1").trim() != "1") {
+                RootGateways.run("$extractCommand > ${q(sqlDumpPath)} 2>/dev/null")
+                if (RootGateways.runQuiet("test -s ${q(sqlDumpPath)} && echo 1").trim() != "1") {
                     post { emptyView.text = "基线备份不含数据库"; emptyView.visibility = View.VISIBLE; progressBar.visibility = View.GONE }; return@Thread
                 }
-                RootGateways.run("$sc '${baseDb.absolutePath}' < '$sqlDumpPath' 2>/dev/null")
-                RootGateways.run("rm -f $sqlDumpPath 2>/dev/null")
+                RootGateways.run("$sc ${q(baseDb.absolutePath)} < ${q(sqlDumpPath)} 2>/dev/null")
+                RootGateways.run("rm -f ${q(sqlDumpPath)} 2>/dev/null")
 
                 if (!baseDb.exists() || baseDb.length() < 4096) {
                     post { emptyView.text = "基线数据库重建失败"; emptyView.visibility = View.VISIBLE; progressBar.visibility = View.GONE }; return@Thread
@@ -241,10 +245,12 @@ class ChatListActivity : AppCompatActivity() {
                 // 找全量备份之后、当前增量备份之前的所有增量 SQL
                 post { Toast.makeText(this, "回放增量 SQL...", Toast.LENGTH_SHORT).show() }
                 val applyDb = File(cacheDir, "browse_${tag}.db")
-                RootGateways.run("cp '${baseDb.absolutePath}' '${applyDb.absolutePath}' 2>/dev/null")
+                RootGateways.run("cp ${q(baseDb.absolutePath)} ${q(applyDb.absolutePath)} 2>/dev/null")
                 baseDb.delete()
 
                 var appliedCount = 0
+                // 先列一次目录（原来在循环里每条增量都起一次 root shell ls）
+                val allSql = RootGateways.runQuiet("ls $backupDir/incr_*.sql 2>/dev/null").lines().filter { it.isNotBlank() }
                 for (i in 0 until records.length()) {
                     val r = records.getJSONObject(i)
                     val t = r.optString("tag", "")
@@ -254,7 +260,6 @@ class ChatListActivity : AppCompatActivity() {
                     // 优先找独立 .sql 文件
                     val sqlFile = File("$backupDir/incr_${t.substringAfter("_")}.sql")  // 文件名: incr_141543.sql
                     // 也尝试精确匹配文件名
-                    val allSql = RootGateways.runQuiet("ls $backupDir/incr_*.sql 2>/dev/null").lines().filter { it.isNotBlank() }
                     var applySql = if (sqlFile.exists()) sqlFile.absolutePath else ""
                     if (applySql.isEmpty()) {
                         // 从文件名匹配 tag
@@ -263,9 +268,9 @@ class ChatListActivity : AppCompatActivity() {
                     if (applySql.isEmpty()) continue
 
                     val tmpSql = File(cacheDir, "apply_${t}.sql")
-                    RootGateways.run("cp '$applySql' '${tmpSql.absolutePath}' 2>/dev/null")
+                    RootGateways.run("cp ${q(applySql)} ${q(tmpSql.absolutePath)} 2>/dev/null")
                     if (tmpSql.exists() && tmpSql.length() > 10) {
-                        RootGateways.run("$sc '${applyDb.absolutePath}' < '${tmpSql.absolutePath}' 2>/dev/null")
+                        RootGateways.run("$sc ${q(applyDb.absolutePath)} < ${q(tmpSql.absolutePath)} 2>/dev/null")
                         appliedCount++
                         tmpSql.delete()
                     }
@@ -298,19 +303,21 @@ class ChatListActivity : AppCompatActivity() {
                     return@Thread
                 }
 
-                val src = "/proc/${pid}/root/data/data/com.tencent.mm/MicroMsg/6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg.db"
+                val base = runCatching { WeChatSourceResolver.findWxPaths().firstOrNull() }.getOrNull()
+                val src = if (!base.isNullOrBlank()) "$base/EnMicroMsg.db"
+                    else "/proc/$pid/root/data/data/com.tencent.mm/MicroMsg/6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg.db"
                 val dst = "/sdcard/Download/EnMicroMsg.db"
 
                 // 先用 stat 检查源文件大小
-                val srcSize = RootGateways.runQuiet("stat -c%s '$src' 2>/dev/null").trim()
+                val srcSize = RootGateways.runQuiet("stat -c%s ${q(src)} 2>/dev/null").trim()
                 if (srcSize.toLongOrNull() ?: 0L < 1024) {
                     post { currentDbPath = dst; loadConversations() }
                     return@Thread
                 }
 
                 post { Toast.makeText(this, "正在复制最新数据库...", Toast.LENGTH_SHORT).show() }
-                RootGateways.run("dd if='$src' of='$dst' bs=1M 2>/dev/null")
-                RootGateways.run("chmod 644 '$dst'")
+                RootGateways.run("dd if=${q(src)} of=${q(dst)} bs=1M 2>/dev/null")
+                RootGateways.run("chmod 644 ${q(dst)}")
 
                 post {
                     currentDbPath = dst
@@ -329,6 +336,15 @@ class ChatListActivity : AppCompatActivity() {
 
     private fun post(action: () -> Unit) = runOnUiThread { action() }
 
+    private fun q(value: String): String = ShellEscaper.quote(value)
+
+    /** 优先用插件捕获并保存的密钥，读不到再退回历史默认值。 */
+    private fun dbKey(): String {
+        val prefs = getSharedPreferences("wxhook", MODE_PRIVATE)
+        val saved = prefs.getString("last_key", null)?.trim().orEmpty()
+        return if (saved.isNotEmpty()) saved else "e9cd2ae"
+    }
+
     /** 从当前 currentDbPath 加载会话列表 */
     private fun loadConversations() {
         progressBar.visibility = View.VISIBLE
@@ -346,7 +362,8 @@ class ChatListActivity : AppCompatActivity() {
                 val sqlFile = File(cacheDir, "cl_${tag}.sql")
                 val isEncrypted = dbPath.startsWith("/sdcard/") && dbPath.contains("EnMicroMsg")
                 val prg = if (isEncrypted) {
-                    "PRAGMA key='e9cd2ae';PRAGMA cipher_compatibility=3;PRAGMA cipher_page_size=1024;PRAGMA kdf_iter=4000;PRAGMA cipher_use_hmac=OFF;"
+                    val sqlKey = dbKey().replace("'", "''")
+                    "PRAGMA key='$sqlKey';PRAGMA cipher_compatibility=3;PRAGMA cipher_page_size=1024;PRAGMA kdf_iter=4000;PRAGMA cipher_use_hmac=OFF;"
                 } else ""
 
                 sqlFile.writeText(
@@ -360,7 +377,7 @@ class ChatListActivity : AppCompatActivity() {
 
                 val sc = "LD_PRELOAD=/data/local/tmp/wxhook_bin/libz.so.1:/data/local/tmp/wxhook_bin/libcrypto.so.3:" +
                          "/data/local/tmp/wxhook_bin/libedit.so:/data/local/tmp/wxhook_bin/libncursesw.so.6 /data/local/tmp/wxhook_bin/sqlcipher"
-                val out = RootGateways.runQuiet("$sc '$dbPath' < '${sqlFile.absolutePath}'")
+                val out = RootGateways.runQuiet("$sc ${q(dbPath)} < ${q(sqlFile.absolutePath)}")
                 val lines = out.lines()
                 sqlFile.delete()
 

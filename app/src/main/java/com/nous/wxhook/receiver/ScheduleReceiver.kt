@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.nous.wxhook.root.RootGateways
+import com.nous.wxhook.util.CallerGuard
 import java.io.File
 
 /**
@@ -33,6 +34,10 @@ class ScheduleReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (!CallerGuard.isTrustedBroadcast(context, this, allowSystem = true)) {
+            Log.w(TAG, "rejected ${intent.action} from untrusted uid")
+            return
+        }
         when (intent.action) {
             ACTION_PING -> handlePing(context)
             ACTION_BOOT, ACTION_LOCKED_BOOT, ACTION_PKG_REPLACED, ACTION_QUICKBOOT,
@@ -88,7 +93,8 @@ class ScheduleReceiver : BroadcastReceiver() {
     }
 
     private fun handleScheduledBackup(ctx: Context, intent: Intent) {
-        val type = intent.getStringExtra("type") ?: "incremental"
+        val rawType = intent.getStringExtra("type")
+        val type = if (rawType == "full") "full" else "incremental"
         Log.i(TAG, "定时备份触发: type=$type")
         com.nous.wxhook.service.BackupService.start(ctx, type != "full")
         // 更新执行时间

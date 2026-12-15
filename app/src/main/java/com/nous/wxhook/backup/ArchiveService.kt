@@ -59,10 +59,17 @@ object ArchiveService {
 
     // ── Full DB decrypt + SQL dump（供打包进 tar，增量依赖此格式） ──
 
-    fun decryptAndDump(dbPath: String): String {
+    /** 每个微信用户 hash 用独立的临时 SQL 文件名，避免多账号循环时后一个覆盖前一个。 */
+    fun dumpFilePath(userHash: String): String {
+        val safe = userHash.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "default" }
+        val base = FullBackupLayout.databaseDumpName().removeSuffix(".sql")
+        return "/data/local/tmp/wxhook_backup/${base}_${safe}.sql"
+    }
+
+    fun decryptAndDump(dbPath: String, userHash: String = "default"): String {
         val tmpDir = "/data/local/tmp/wxhook_backup"
         val shPath = "$tmpDir/decrypt_full.sh"
-        val outputFile = "$tmpDir/${FullBackupLayout.databaseDumpName()}"
+        val outputFile = dumpFilePath(userHash)
         return try {
             val pwd = getDbPassword()
             val sqlScript = "/data/local/tmp/decrypt_full.sql"
@@ -80,7 +87,9 @@ object ArchiveService {
                 "cp \"$dbPath\" $tmpDir/wxhook_dec.db 2>/dev/null\n" +
                 "printf '%s' '${scriptContent.replace("'", "'\\''")}' > $sqlScript\n" +
                 "LD_PRELOAD='${BackupEnv.binDir}/libz.so.1:${BackupEnv.binDir}/libcrypto.so.3:${BackupEnv.binDir}/libedit.so:${BackupEnv.binDir}/libncursesw.so.6' " +
-                "${BackupEnv.binDir}/sqlcipher \"$tmpDir/wxhook_dec.db\" < $sqlScript > \"$outputFile\" 2>/dev/null\n"
+                "${BackupEnv.binDir}/sqlcipher \"$tmpDir/wxhook_dec.db\" < $sqlScript > \"$outputFile\" 2>/dev/null\n" +
+                "chmod 600 \"$outputFile\" 2>/dev/null\n" +
+                "rm -f \"$tmpDir/wxhook_dec.db\" \"$tmpDir/wxhook_dec.db-shm\" \"$tmpDir/wxhook_dec.db-wal\" 2>/dev/null\n"
             val b64 = Base64.encodeToString(
                 script.toByteArray(Charsets.UTF_8), Base64.NO_WRAP
             )

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.util.Log
 import com.nous.wxnotes.NotesApp
 import com.nous.wxnotes.data.WebDavBackup
+import com.nous.wxnotes.util.CallerGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -20,6 +21,11 @@ import kotlinx.coroutines.launch
 class DebugReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION) return
+        if (!CallerGuard.isTrustedBroadcast(context, this, allowShellOrRoot = true)) {
+            Log.w(TAG, "rejected debug cmd from untrusted uid")
+            return
+        }
         val cmd = intent.getStringExtra("cmd") ?: return
         val pending = goAsync()
         val prefs = context.getSharedPreferences("wxnotes", Context.MODE_PRIVATE)
@@ -45,7 +51,7 @@ class DebugReceiver : BroadcastReceiver() {
                             .putString(WebDavBackup.KEY_DIR, intent.getStringExtra("dir") ?: WebDavBackup.DEFAULT_DIR)
                             .putInt(WebDavBackup.KEY_KEEP, intent.getIntExtra("keep", WebDavBackup.DEFAULT_KEEP))
                             .apply()
-                        Log.i(TAG, "DAV_CONFIG ${WebDavBackup.loadConfig(context)}")
+                        Log.i(TAG, "DAV_CONFIG updated url=${intent.getStringExtra("url").orEmpty().take(80)} dir=${intent.getStringExtra("dir") ?: WebDavBackup.DEFAULT_DIR}")
                     }
                     "test_dav" -> {
                         val r = WebDavBackup.testConnection(WebDavBackup.loadConfig(context))

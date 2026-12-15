@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.nous.wxhook.util.CallerGuard
 
 class KeyReceiver : BroadcastReceiver() {
 
@@ -12,6 +13,11 @@ class KeyReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != "com.nous.wxhook.KEY_CAPTURED") return
+        if (!CallerGuard.isTrustedBroadcast(context, this)) {
+            Log.w(TAG, "rejected KEY_CAPTURED from untrusted uid")
+            return
+        }
         val key = intent.getStringExtra("key") ?: return
         val keyLen = intent.getIntExtra("keyLen", 0)
         val pageSize = intent.getStringExtra("pageSize") ?: "?"

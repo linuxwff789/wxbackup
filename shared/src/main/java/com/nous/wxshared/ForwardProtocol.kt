@@ -211,6 +211,7 @@ object ForwardProtocol {
             .put("rawXml", rawXml)
             .put("mediaKind", mediaKind)
             .put("localPath", localPath)
+            .put("mediaUnavailable", mediaUnavailable)
             .put("fileName", fileName)
             .put("fileSize", fileSize)
             .put("durationMs", durationMs)
@@ -232,6 +233,7 @@ object ForwardProtocol {
                 rawXml = o.optString("rawXml").orEmpty(),
                 mediaKind = o.optString("mediaKind", MEDIA_NONE).orEmpty(),
                 localPath = o.optString("localPath").orEmpty(),
+                mediaUnavailable = o.optBoolean("mediaUnavailable", false),
                 fileName = o.optString("fileName").orEmpty(),
                 fileSize = o.optLong("fileSize", 0),
                 durationMs = o.optLong("durationMs", 0),

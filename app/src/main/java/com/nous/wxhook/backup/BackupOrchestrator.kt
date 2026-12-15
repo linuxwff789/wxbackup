@@ -4,6 +4,7 @@ import com.nous.wxhook.rootbridge.backup.BackupHookLocal
 
 import android.util.Log
 import com.nous.wxhook.root.RootGateways
+import com.nous.wxhook.core.command.ShellEscaper
 import com.nous.wxhook.root.RootGatewayImpl
 import com.nous.wxhook.storage.WxHookPaths
 import com.nous.wxhook.sync.SyncSettings
@@ -141,10 +142,10 @@ object BackupOrchestrator {
                 callback?.onProgress("[$userHash] 数据库基线...", totalFiles, totalSize)
                 val dbSrc = "$wxBasePath/EnMicroMsg.db"
                 // 数据库基线是最长的一步（分钟级），用 dump 产物大小 / 库大小做确定态进度
-                val dumpFile = "/data/local/tmp/wxhook_backup/${FullBackupLayout.databaseDumpName()}"
+                val dumpFile = ArchiveService.dumpFilePath(userHash)
                 val dbSize = runCatching { RootGateways.fileSize(dbSrc) }.getOrDefault(0L)
                 val dumpResult = withStageProgress("数据库基线", dbSize, "B", { RootGateways.fileSize(dumpFile) }) {
-                    ArchiveService.decryptAndDump(dbSrc)
+                    ArchiveService.decryptAndDump(dbSrc, userHash)
                 }
                 val dumpPath = dumpResult.removePrefix("OK:").takeIf { dumpResult.startsWith("OK:") }
                 if (dumpPath == null) return BackupHookLocal.Result(false, "数据库导出失败: $userHash")
@@ -167,7 +168,7 @@ object BackupOrchestrator {
                         ".output stdout\n" +
                         "SELECT coalesce(min(rowid), 0) FROM message;\n" +
                         "SELECT coalesce(max(rowid), 0) FROM message;\n"
-                    RootGateways.runQuiet("printf '%s' '${scriptContent.replace("'", "'\\'\'")}'> $sqlScript")
+                    RootGateways.runQuiet("printf '%s' '${scriptContent.replace("'", "'\\'\'")}'> $sqlScript && chmod 600 $sqlScript")
                     val ld = "LD_PRELOAD='${BackupEnv.binDir}/libz.so.1:${BackupEnv.binDir}/libcrypto.so.3:${BackupEnv.binDir}/libedit.so:${BackupEnv.binDir}/libncursesw.so.6'"
                     val result = RootGateways.run("$ld ${BackupEnv.binDir}/sqlcipher \"$decDb\" < $sqlScript 2>/dev/null", 30_000)
                     RootGateways.run("rm -f $sqlScript", 5_000)
@@ -506,7 +507,8 @@ object BackupOrchestrator {
 
             val globalManifest = FileManifest.toManifest(allCurrentFiles, tag)
             // 保护：全目录扫描全空时，不覆盖已有的全局清单（可能是附件扫描失败，
-            // 而不是附件真的被清空）。扫描正常（至少一个有文件）时才写。
+            // 而不是附件真的被清空）。注意：这里只决定是否提交，真正写盘必须等增量包校验通过后。
+            var saveGlobalManifest = true
             if (allCurrentFiles.isEmpty()) {
                 val oldGlobal = File(BackupEnv.backupDataDir, "file_manifest.json")
                 val oldGlobalCount = try {
@@ -514,11 +516,8 @@ object BackupOrchestrator {
                 } catch (_: Exception) { 0 }
                 if (oldGlobalCount > 0) {
                     android.util.Log.e("wxhook:Backup", "全目录扫描为空但全局清单有 $oldGlobalCount 条，跳过写空全局清单")
-                } else {
-                    FileManifest.save(dir, globalManifest)
+                    saveGlobalManifest = false
                 }
-            } else {
-                FileManifest.save(dir, globalManifest)
             }
 
             // 3b. Package incremental changes via JNI
@@ -584,7 +583,9 @@ object BackupOrchestrator {
             for ((userDir, manifest) in pendingUserManifests) {
                 FileManifest.save(userDir, manifest)
             }
-            FileManifest.save(dir, globalManifest)
+            if (saveGlobalManifest) {
+                FileManifest.save(dir, globalManifest)
+            }
             for ((userHash, fromRowId, toRowId) in pendingDbStates) {
                 BackupManifest.updateDbState(userHash, tag, fromRowId, toRowId)
             }
@@ -977,8 +978,12 @@ object BackupOrchestrator {
         // baseline：只解这一个成员（整份 ~2GB 读进 String 会 OOM）
         val dumpName = FullBackupLayout.databaseDumpName()
         val dumpMember = "${src.userHash}/$dumpName"
+        if (!TarPathGuard.isSafeMember(dumpMember)) {
+            Log.e("wxhook:restore", "非法基线成员名: $dumpMember")
+            return null
+        }
         RootGateways.run(
-            "cd \"$srcDir\" && tar -I '$zstd' -xf \"${src.fullArchive.absolutePath}\" \"$dumpMember\" 2>/dev/null",
+            "cd ${ShellEscaper.quote(srcDir)} && tar -I ${ShellEscaper.quote(zstd)} -xf ${ShellEscaper.quote(src.fullArchive.absolutePath)} ${ShellEscaper.quote(dumpMember)} 2>/dev/null",
             1_800_000
         )
         val dumpPath = "$srcDir/$dumpMember"
@@ -999,10 +1004,15 @@ object BackupOrchestrator {
                     .filter { it.contains(src.userHash) && it.endsWith(".sql") }
             } catch (_: Exception) { emptyList() }
             if (members.isEmpty()) return@forEachIndexed
+            val safeMembers = TarPathGuard.safeMembers(members)
+            if (safeMembers.size != members.size) {
+                Log.e("wxhook:restore", "增量包含非法路径成员，拒绝解包: ${arc.name}")
+                return@forEachIndexed
+            }
             val dst = "$incrRoot/" + "%04d".format(idx)
-            RootGateways.run("mkdir -p \"$dst\"", 5_000)
-            val quoted = members.joinToString(" ") { "\"$it\"" }
-            RootGateways.run("cd \"$dst\" && tar -I '$zstd' -xf \"${arc.absolutePath}\" $quoted 2>/dev/null", 600_000)
+            RootGateways.run("mkdir -p ${ShellEscaper.quote(dst)}", 5_000)
+            val quoted = safeMembers.joinToString(" ") { ShellEscaper.quote(it) }
+            RootGateways.run("cd ${ShellEscaper.quote(dst)} && tar -I ${ShellEscaper.quote(zstd)} -xf ${ShellEscaper.quote(arc.absolutePath)} $quoted 2>/dev/null", 600_000)
             members.sorted().forEach { m -> if (RootGateways.exists("$dst/$m")) incrFiles.add("$dst/$m") }
         }
         callback?.onProgress("🗄️ 增量 SQL ${incrFiles.size} 个", 0, 0)
@@ -1077,11 +1087,21 @@ object BackupOrchestrator {
             callback?.onProgress("📎 恢复附件...", 0, 0)
             val attRoot = "/data/local/tmp/wxhook_restore/attachments"
             RootGateways.run("rm -rf \"$attRoot\" && mkdir -p \"$attRoot\"", 10_000)
+            val allArchives = listOf(src.fullArchive) + src.incrArchives
+            for (arc in allArchives) {
+                if (!TarPathGuard.isArchiveSafe(arc.absolutePath)) {
+                    cleanupWorkDir(callback)
+                    return BackupHookLocal.Result(false, "归档包含非法路径，拒绝解包: ${arc.name}")
+                }
+            }
             RootGateways.run("${BackupEnv.tarExtractCommand(src.fullArchive.absolutePath, attRoot)} 2>/dev/null", 1_800_000)
             for (arc in src.incrArchives) {
                 RootGateways.run("${BackupEnv.tarExtractCommand(arc.absolutePath, attRoot)} 2>/dev/null", 600_000)
             }
-            RestoreEngine.copyAttachments("$attRoot/${src.userHash}")
+            if (!RestoreEngine.copyAttachments("$attRoot/${src.userHash}")) {
+                cleanupWorkDir(callback)
+                return BackupHookLocal.Result(false, "恢复附件失败")
+            }
 
             RootGateways.run("rm -rf \"${src.wxBasePath}/corrupted\" 2>/dev/null", 30_000)
             cleanupWorkDir(callback)

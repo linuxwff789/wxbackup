@@ -29,10 +29,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".ui.module.ModuleActivity" android:exported="true" />
-        <activity android:name=".ui.settings.SettingsActivity" android:exported="true" />
-        <activity android:name=".ui.status.StatusActivity" android:exported="true" />
-        <activity android:name=".ui.cloud.CloudConfigActivity" android:exported="true" />
+        <activity android:name=".ui.module.ModuleActivity" android:exported="false" />
+        <activity android:name=".ui.settings.SettingsActivity" android:exported="false" />
+        <activity android:name=".ui.status.StatusActivity" android:exported="false" />
+        <activity android:name=".ui.cloud.CloudConfigActivity" android:exported="false" />
         <activity android:name=".ui.chatlist.ChatListActivity" android:exported="false" />
         <activity android:name=".ui.chatdetail.ChatDetailActivity" android:exported="false" />
         <activity android:name=".ui.search.SearchActivity" android:exported="false" />
@@ -43,7 +43,7 @@
 
         <receiver
             android:name=".receiver.MessageReceiver"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="com.nous.wxhook.MESSAGE" />
             </intent-filter>
@@ -116,7 +116,8 @@
             android:foregroundServiceType="dataSync" />
         <service
             android:name=".service.SyncService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <service
             android:name=".service.CloudDownloadService"
             android:exported="false"
@@ -132,4 +133,8 @@
         </service>
     </application>
 
+    <queries>
+        <package android:name="com.tencent.mm" />
+        <package android:name="com.tencent.mm.xwechat" />
+    </queries>
 </manifest>

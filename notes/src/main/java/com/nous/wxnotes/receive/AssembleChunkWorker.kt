@@ -11,13 +11,17 @@ class AssembleChunkWorker(context: Context, params: WorkerParameters) : Coroutin
 
     override suspend fun doWork(): Result {
         val transferId = inputData.getString(KEY_TRANSFER_ID) ?: return Result.failure()
-        val dir = File(File(applicationContext.filesDir, "imports/chunks"), transferId)
+        if (!ChunkReceiver.isSafeTransferId(transferId)) return Result.failure()
+        val chunksRoot = File(applicationContext.filesDir, "imports/chunks")
+        val dir = File(chunksRoot, transferId)
+        if (dir.canonicalPath != File(chunksRoot.canonicalPath, transferId).path) return Result.failure()
         val metaFile = File(dir, "meta.json")
         if (!metaFile.exists()) {
             return if (runAttemptCount < 20) Result.retry() else Result.failure()
         }
+        if (metaFile.length() > 2L * 1024 * 1024) return Result.failure()
         val meta = ForwardProtocol.MediaChunk.decode(metaFile.readText()) ?: return Result.failure()
-        if (meta.total <= 0) return Result.failure()
+        if (meta.total !in 1..10_000) return Result.failure()
 
         val parts = (0 until meta.total).map { File(dir, "$it.part") }
         if (parts.any { !it.exists() }) {
@@ -30,7 +34,7 @@ class AssembleChunkWorker(context: Context, params: WorkerParameters) : Coroutin
 
         val db = NotesDatabase.get(applicationContext)
         val msg = db.messageDao().getByKey(meta.dedupeKey)
-            ?: db.messageDao().getByKeyPrefix(meta.dedupeKey)
+            ?: db.messageDao().getByKeyPrefix(escapeLikePrefix(meta.dedupeKey))
         if (msg == null) {
             // 消息批次可能还没入库，等它
             return if (runAttemptCount < 10) Result.retry() else {
@@ -78,18 +82,30 @@ class AssembleChunkWorker(context: Context, params: WorkerParameters) : Coroutin
         }
     }
 
-    private fun uniqueFile(dir: File, name: String): File {
-        var f = File(dir, name)
+    private fun uniqueFile(dir: File, rawName: String): File {
+        // 不信任协议里的文件名：去路径分隔符/控制字符/前导点，限制长度
+        val cleaned = rawName.replace('\\', '/').substringAfterLast('/')
+            .replace(Regex("[\\u0000-\\u001f]"), "_").trim().trim('.')
+            .ifBlank { "media_${System.currentTimeMillis()}" }
+            .takeLast(120)
+        var f = File(dir, cleaned)
         if (!f.exists()) return f
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
+        val dot = cleaned.lastIndexOf('.')
+        val base = if (dot > 0) cleaned.substring(0, dot) else cleaned
+        val ext = if (dot > 0) cleaned.substring(dot) else ""
         var i = 1
         while (f.exists()) {
             f = File(dir, "$base-$i$ext")
             i++
         }
         return f
+    }
+
+    private fun escapeLikePrefix(prefix: String): String = buildString(prefix.length + 4) {
+        for (ch in prefix) {
+            if (ch == '!' || ch == '%' || ch == '_') append('!')
+            append(ch)
+        }
     }
 
     companion object {

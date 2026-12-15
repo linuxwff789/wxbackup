@@ -172,8 +172,8 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE dedupeKey=:key LIMIT 1")
     suspend fun getByKey(key: String): MessageEntity?
 
-    /** 兼容旧的 chunk 元数据（dedupeKey 不带 |n:noteId 后缀）。 */
-    @Query("SELECT * FROM messages WHERE dedupeKey LIKE :prefix || '%' ORDER BY id DESC LIMIT 1")
+    /** 兼容旧的 chunk 元数据（dedupeKey 不带 |n:noteId 后缀）。调用方必须先用 escapeLikePrefix 转义 ! _ %。 */
+    @Query("SELECT * FROM messages WHERE dedupeKey LIKE :prefix || '%' ESCAPE '!' ORDER BY id DESC LIMIT 1")
     suspend fun getByKeyPrefix(prefix: String): MessageEntity?
 
     /** 补全媒体时同时清掉「已过期」标记 */
@@ -203,8 +203,9 @@ interface MessageDao {
      * 界面会一直转圈）。只处理创建超过 5 分钟的，避免误伤正在下载的。
      */
     @Query(
-        "UPDATE messages SET mediaUnavailable=1 WHERE mediaPath='' AND mediaKind!='' " +
-            "AND mediaKind!='emoji' AND mediaUnavailable=0 AND createTime>0 AND createTime<:cutoff"
+        "UPDATE messages SET mediaUnavailable=1 WHERE mediaPath='' " +
+            "AND mediaKind IN ('image','voice','video','file') " +
+            "AND mediaUnavailable=0 AND createTime>0 AND createTime<:cutoff"
     )
     suspend fun markStaleMediaUnavailable(cutoff: Long): Int
 }

@@ -33,11 +33,18 @@ object DownloadStreamWriter {
             if (total > 0 && done != total) {
                 throw java.io.IOException("download size mismatch: $done/$total")
             }
-            if (target.exists() && !target.delete()) {
-                throw java.io.IOException("cannot replace ${target.absolutePath}")
-            }
+            // POSIX rename 在同一文件系统上是原子覆盖，不需要先 delete 目标（先删会留下"目标不存在"的窗口）
             if (!part.renameTo(target)) {
-                throw java.io.IOException("cannot finalize ${target.absolutePath}")
+                // 少数文件系统 renameTo 不能覆盖已存在文件：退回先备份再替换
+                val backup = File(target.path + ".old")
+                if (target.exists() && !target.renameTo(backup)) {
+                    throw java.io.IOException("cannot replace ${target.absolutePath}")
+                }
+                if (!part.renameTo(target)) {
+                    if (backup.exists()) backup.renameTo(target)
+                    throw java.io.IOException("cannot finalize ${target.absolutePath}")
+                }
+                backup.delete()
             }
             onProgress?.invoke(done, total)
         } catch (e: Exception) {

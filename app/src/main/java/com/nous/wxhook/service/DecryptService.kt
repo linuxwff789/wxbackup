@@ -52,23 +52,24 @@ class DecryptService : Service() {
                     return@Thread
                 }
                 val key = hex.chunked(2).map { it.toInt(16).toChar() }.joinToString("")
-                updateNotification("密钥: $key")
+                updateNotification("已获取密钥，准备解密...")
 
-                // Check local DB
-                val localDb = "/sdcard/Download/EnMicroMsg.db"
-                val localSize = runSu("stat -c %s $localDb 2>/dev/null")
-                if (localSize.isEmpty()) {
-                    updateNotification("数据库不存在，正在复制...")
-                    val pid = runSu("pidof com.tencent.mm")
-                    if (pid.isEmpty()) {
-                        updateNotification("微信未运行")
-                        stopSelf()
-                        return@Thread
-                    }
-                    val srcDb = "/proc/$pid/root/data/data/com.tencent.mm/MicroMsg/6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg.db"
-                    runSu("cp $srcDb $localDb && chmod 666 $localDb")
-                    updateNotification("数据库复制完成")
+                // Check local DB（放 root 私有临时文件，避免明文库落到公共 Download 目录）
+                val localDb = "/data/local/tmp/wxhook_decrypt_${System.currentTimeMillis()}.db"
+                updateNotification("正在复制数据库...")
+                val pid = runSu("pidof com.tencent.mm")
+                val wxBase = runCatching {
+                    com.nous.wxhook.backup.WeChatSourceResolver.findWxPaths().firstOrNull()
+                }.getOrNull()
+                val srcDb = if (!wxBase.isNullOrBlank()) "$wxBase/EnMicroMsg.db"
+                    else if (pid.isNotEmpty()) "/proc/$pid/root/data/data/com.tencent.mm/MicroMsg/6d1f34a5edc49e8b6d238141b2d004f3/EnMicroMsg.db"
+                    else ""
+                if (srcDb.isEmpty()) {
+                    updateNotification("微信未运行")
+                    stopSelf()
+                    return@Thread
                 }
+                runSu("cp '$srcDb' '$localDb' && chmod 600 '$localDb'")
 
                 // Decrypt
                 updateNotification("解密中...")
@@ -81,12 +82,15 @@ class DecryptService : Service() {
                     "SELECT 'rconversation: ' || count(*) FROM rconversation;\n" +
                     "SELECT 'chatroom: ' || count(*) FROM chatroom;\n"
 
-                val sqlFile = "/sdcard/Download/wxhook_query.sql"
-                File(sqlFile).writeText(sql)
-                runSu("chmod 666 $sqlFile")
+                val sqlFile = "/data/local/tmp/wxhook_query_${System.currentTimeMillis()}.sql"
+                runSu("cat > '$sqlFile' << 'SQLEOF'\n$sql\nSQLEOF\nchmod 600 '$sqlFile'")
 
-                val output = runSu("LD_PRELOAD=/data/local/libz.so.1:/data/local/libcrypto.so.3:/data/local/libedit.so:/data/local/libncursesw.so.6 /data/local/sqlcipher $localDb < $sqlFile 2>&1")
-                runSu("rm $sqlFile")
+                val binDir = com.nous.wxhook.backup.BackupEnv.binDir
+                val output = runSu(
+                    "LD_PRELOAD='$binDir/libz.so.1:$binDir/libcrypto.so.3:$binDir/libedit.so:$binDir/libncursesw.so.6' " +
+                        "$binDir/sqlcipher '$localDb' < '$sqlFile' 2>&1"
+                )
+                runSu("rm -f '$sqlFile' '$localDb' '$localDb-shm' '$localDb-wal' 2>/dev/null")
 
                 // Parse results
                 val results = output.lines().filter { it.contains(":") }.joinToString("\n")

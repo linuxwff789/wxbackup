@@ -24,8 +24,19 @@ import java.io.File
  */
 class WxCliReceiver : BroadcastReceiver() {
 
+    /** 只信任 root / shell / 微信进程自身（模块运行在微信进程内），拒绝其他普通 App。 */
+    private fun isTrustedSender(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return true
+        val uid = try { sentFromUid } catch (_: Throwable) { -1 }
+        return uid == 0 || uid == 2000 || uid == android.os.Process.myUid()
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
+        if (!isTrustedSender()) {
+            XposedBridge.log("$TAG rejected CLI broadcast from untrusted uid")
+            return
+        }
         val cmd = intent.getStringExtra("cmd").orEmpty()
         val t0 = System.currentTimeMillis()
         val result = try {
@@ -33,9 +44,11 @@ class WxCliReceiver : BroadcastReceiver() {
         } catch (e: Throwable) {
             "EXCEPTION: ${e.message}"
         }
+        val sensitive = cmd == "dbkey" || cmd == "raw_sql" || cmd == "exec_sql"
+        val logged = if (sensitive) "<redacted ${result.length} chars>" else result.take(500)
         WxDownloader.fileLog(
             context,
-            "CLI cmd=$cmd ok=${!result.startsWith("EXCEPTION")} cost=${System.currentTimeMillis() - t0}ms result=$result"
+            "CLI cmd=$cmd ok=${!result.startsWith("EXCEPTION")} cost=${System.currentTimeMillis() - t0}ms result=$logged"
         )
     }
 
@@ -521,6 +534,7 @@ class WxCliReceiver : BroadcastReceiver() {
     }.getOrElse { emptyList() }
 
     companion object {
+        private const val TAG = "[wxhook:Cli]"
         const val ACTION = "com.nous.wxhook.CMD"
     }
 }

@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.util.Log
+import com.nous.wxhook.util.CallerGuard
 
 class WxHookProvider : ContentProvider() {
 
@@ -26,8 +27,16 @@ class WxHookProvider : ContentProvider() {
 
     override fun onCreate(): Boolean = true
 
+    private fun enforceTrustedCaller() {
+        val ctx = context ?: throw SecurityException("wxhook provider: no context")
+        if (!CallerGuard.isTrustedBinder(ctx, allowShellOrRoot = true)) {
+            throw SecurityException("wxhook provider: untrusted caller uid=${android.os.Binder.getCallingUid()}")
+        }
+    }
+
     override fun query(uri: Uri, projection: Array<String>?, selection: String?,
                        selectionArgs: Array<String>?, sortOrder: String?): Cursor? {
+        enforceTrustedCaller()
         return when (uri.path) {
             "/key" -> {
                 val cursor = MatrixCursor(arrayOf("key", "time", "len"))
@@ -53,6 +62,7 @@ class WxHookProvider : ContentProvider() {
     override fun getType(uri: Uri): String? = null
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? {
+        enforceTrustedCaller()
         if (uri.path == "/key" && values != null) {
             val key = values.getAsString("key")
             if (key != null) {
@@ -75,8 +85,14 @@ class WxHookProvider : ContentProvider() {
         return null
     }
 
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?) = 0
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int {
+        enforceTrustedCaller()
+        return 0
+    }
 
     override fun update(uri: Uri, values: ContentValues?, selection: String?,
-                        selectionArgs: Array<String>?) = 0
+                        selectionArgs: Array<String>?): Int {
+        enforceTrustedCaller()
+        return 0
+    }
 }
