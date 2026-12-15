@@ -48,6 +48,8 @@ object ArchiveManager {
         // Per-directory breakdown
         val attachmentCounts: Map<String, Int> = emptyMap(),
         val attachmentSizes: Map<String, Long> = emptyMap(),
+        /** true = 位于 backupdata/过期存档/（或云端 过期存档/），只作归档保留 */
+        val expired: Boolean = false,
     )
 
     data class DiffResult(
@@ -116,27 +118,31 @@ object ArchiveManager {
             Log.d(TAG, "scanLocalArchives: no backupdata/ dir")
         }
 
-        // Scan archive packages: .tar.zst files (in backupdata/)
+        // Scan archive packages: .tar.zst files (in backupdata/ 和 backupdata/过期存档/)
         val pkgDir = File(dir, "backupdata")
-        val packages = if (pkgDir.exists()) {
-            pkgDir.listFiles()?.filter {
-                it.name.endsWith(".tar.zst") || it.name.endsWith(".tar.gz")
+        fun collectPackages(fromDir: File, expired: Boolean) {
+            if (!fromDir.exists()) return
+            val packages = fromDir.listFiles()?.filter {
+                it.isFile && (it.name.endsWith(".tar.zst") || it.name.endsWith(".tar.gz"))
             }?.sortedByDescending { it.lastModified() } ?: emptyList()
-        } else emptyList()
-        Log.d(TAG, "scanLocalArchives: found ${packages.size} archive packages")
-        packages.forEach { f ->
-            // 刷新只显示文件名+大小，不解压、不读包内元数据（详情时才处理）
-            val tag = f.nameWithoutExtension.removeSuffix(".tar").removeSuffix(".zst").removeSuffix(".gz")
-            archives.add(ArchiveInfo(
-                tag = tag,
-                backupTime = f.lastModified(),
-                backupTimeStr = formatTime(f.lastModified()),
-                totalAttachmentSize = f.length(),
-                path = f.absolutePath,
-                source = "local",
-            ))
-            Log.i(TAG, "scanLocalArchives: found package [${tag}] size=${formatSize(f.length())}")
+            Log.d(TAG, "scanLocalArchives: found ${packages.size} archive packages in ${fromDir.name}")
+            packages.forEach { f ->
+                // 刷新只显示文件名+大小，不解压、不读包内元数据（详情时才处理）
+                val tag = f.nameWithoutExtension.removeSuffix(".tar").removeSuffix(".zst").removeSuffix(".gz")
+                archives.add(ArchiveInfo(
+                    tag = tag,
+                    backupTime = f.lastModified(),
+                    backupTimeStr = formatTime(f.lastModified()),
+                    totalAttachmentSize = f.length(),
+                    path = f.absolutePath,
+                    source = "local",
+                    expired = expired,
+                ))
+                Log.i(TAG, "scanLocalArchives: found package [${tag}] size=${formatSize(f.length())} expired=$expired")
+            }
         }
+        collectPackages(pkgDir, expired = false)
+        collectPackages(File(pkgDir, BackupRetention.EXPIRED_DIR_NAME), expired = true)
 
         Log.i(TAG, "scanLocalArchives: total ${archives.size} archives found")
         return archives
@@ -200,7 +206,7 @@ object ArchiveManager {
 
     /** 详情用：JNI 读包内 JSON（db_state/db_config/file_manifest），不 shell 解压。 */
     fun refreshPackageMeta(archive: ArchiveInfo): ArchiveInfo? =
-        readPackageInfo(File(archive.path))
+        readPackageInfo(File(archive.path))?.copy(expired = archive.expired)
 
     /** 过滤解压缓存目录和临时目录，避免把 extracted_* / tmp 显示成存档。 */
     fun isArchiveDirCandidate(name: String): Boolean =
@@ -453,6 +459,7 @@ object ArchiveManager {
             put("source", usable.source)
             put("totalAttachmentFiles", usable.totalAttachmentFiles)
             put("totalAttachmentSize", usable.totalAttachmentSize)
+            put("expired", usable.expired)
         }
         RootGateways.run("mkdir -p /data/local/tmp 2>/dev/null")
         RootGateways.run("cat > '$SELECTED_FILE' << 'EOF'\n${json.toString(2)}\nEOF")
@@ -511,6 +518,7 @@ object ArchiveManager {
                 source = j.optString("source", "local"),
                 totalAttachmentFiles = j.optInt("totalAttachmentFiles", 0),
                 totalAttachmentSize = j.optLong("totalAttachmentSize", 0),
+                expired = j.optBoolean("expired", false),
             )
         } catch (_: Exception) { null }
     }

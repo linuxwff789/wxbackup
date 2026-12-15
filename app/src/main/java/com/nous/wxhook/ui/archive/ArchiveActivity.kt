@@ -12,6 +12,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.nous.wxhook.backup.ArchiveManager
 import com.nous.wxhook.backup.ArchiveManager.ArchiveInfo
+import com.nous.wxhook.backup.BackupRetention
 import com.nous.wxhook.root.RootGateways
 import com.nous.wxhook.service.CloudDownloadService
 import com.nous.wxhook.sync.Syncer
@@ -301,18 +302,26 @@ class ArchiveActivity : AppCompatActivity() {
         return try {
             val result = runBlocking { client.list(config.remotePath) }
             if (result.isFailure) return emptyList()
-            result.getOrNull()?.filter { f ->
-                f.path.endsWith(".tar.zst") || f.path.endsWith(".tar.gz")
-            }?.map { f ->
-                ArchiveInfo(
-                    tag = File(f.path).name.removeSuffix(".tar.zst").removeSuffix(".tar.gz"),
-                    backupTime = f.modTime,
-                    backupTimeStr = ArchiveManager.formatTime(f.modTime),
-                    totalAttachmentSize = f.size,
-                    path = f.path,
-                    source = "cloud",
-                )
-            } ?: emptyList()
+            fun mapRemote(list: List<com.nous.wxhook.sync.RemoteObject>, expired: Boolean): List<ArchiveInfo> =
+                list.filter { f ->
+                    f.path.endsWith(".tar.zst") || f.path.endsWith(".tar.gz")
+                }.map { f ->
+                    ArchiveInfo(
+                        tag = File(f.path).name.removeSuffix(".tar.zst").removeSuffix(".tar.gz"),
+                        backupTime = f.modTime,
+                        backupTimeStr = ArchiveManager.formatTime(f.modTime),
+                        totalAttachmentSize = f.size,
+                        path = f.path,
+                        source = "cloud",
+                        expired = expired,
+                    )
+                }
+            val main = result.getOrNull()?.let { mapRemote(it, expired = false) } ?: emptyList()
+            val expiredDir = "${config.remotePath.trimEnd('/')}/${BackupRetention.EXPIRED_DIR_NAME}"
+            val expiredList = runCatching {
+                runBlocking { client.list(expiredDir) }.getOrNull()
+            }.getOrNull()?.let { mapRemote(it, expired = true) } ?: emptyList()
+            main + expiredList
         } catch (_: Exception) { emptyList() }
     }
 
@@ -325,14 +334,17 @@ class ArchiveActivity : AppCompatActivity() {
         phoneAttTotal: Int,
     ): View {
         val isPhone = a.source == "phone"
-        val srcSuffix = when (a.source) {
+        val srcSuffix = if (a.expired) {
+            if (a.source == "cloud") " ☁️🗄️过期存档" else " 🗄️过期存档"
+        } else when (a.source) {
             "cloud" -> " ☁️云端"
             "phone" -> " 📱"
             else -> " 📦本地"
         }
-        val srcColor = when (a.source) {
-            "cloud" -> M3.colorPrimary(ctx)
-            "phone" -> M3.colorSecondary(ctx)
+        val srcColor = when {
+            a.expired -> M3.onSurfaceVariant(ctx)
+            a.source == "cloud" -> M3.colorPrimary(ctx)
+            a.source == "phone" -> M3.colorSecondary(ctx)
             else -> M3.onSurface(ctx)
         }
         val hlBg = M3.colorPrimaryContainer(ctx)
@@ -452,9 +464,10 @@ class ArchiveActivity : AppCompatActivity() {
         }
 
         fun fillInfo(archive: ArchiveInfo) {
+            val expiredTag = if (archive.expired) "（过期存档）" else ""
             infoText.text = when (archive.source) {
-                "cloud" -> "云端存档 ☁️\n时间: ${archive.backupTimeStr}\n大小: ${ArchiveManager.formatSize(archive.totalAttachmentSize)}"
-                else -> "本地存档 📦\n时间: ${archive.backupTimeStr}\nrowid: ${archive.messageRowIdFrom} ~ ${archive.messageRowId}\n消息数: ${archive.messageCount}\n附件数: ${archive.totalAttachmentFiles}\n大小: ${ArchiveManager.formatSize(archive.totalAttachmentSize)}"
+                "cloud" -> "云端存档 ☁️$expiredTag\n时间: ${archive.backupTimeStr}\n大小: ${ArchiveManager.formatSize(archive.totalAttachmentSize)}"
+                else -> "本地存档 📦$expiredTag\n时间: ${archive.backupTimeStr}\nrowid: ${archive.messageRowIdFrom} ~ ${archive.messageRowId}\n消息数: ${archive.messageCount}\n附件数: ${archive.totalAttachmentFiles}\n大小: ${ArchiveManager.formatSize(archive.totalAttachmentSize)}"
             }
         }
 
@@ -483,7 +496,9 @@ class ArchiveActivity : AppCompatActivity() {
 
     private fun downloadAndSelect(archive: ArchiveInfo, root: LinearLayout) {
         val localName = File(archive.path).name
-        val localPath = File(com.nous.wxhook.backup.BackupEnv.backupDataDir, localName)
+        val localDir = if (archive.expired) File(com.nous.wxhook.backup.BackupEnv.backupDataDir, BackupRetention.EXPIRED_DIR_NAME)
+            else File(com.nous.wxhook.backup.BackupEnv.backupDataDir)
+        val localPath = File(localDir, localName)
         val jobs = ArchiveDownloadPlanner.missingOrChanged(
             listOf(ArchiveDownloadPlanner.Candidate(archive.path, localPath.absolutePath, archive.totalAttachmentSize))
         )
@@ -500,9 +515,11 @@ class ArchiveActivity : AppCompatActivity() {
     private fun downloadAllCloud(cloudArchives: List<ArchiveInfo>, root: LinearLayout) {
         val candidates = cloudArchives.map { archive ->
             val name = File(archive.path).name
+            val localDir = if (archive.expired) File(com.nous.wxhook.backup.BackupEnv.backupDataDir, BackupRetention.EXPIRED_DIR_NAME)
+                else File(com.nous.wxhook.backup.BackupEnv.backupDataDir)
             ArchiveDownloadPlanner.Candidate(
                 remotePath = archive.path,
-                localPath = File(com.nous.wxhook.backup.BackupEnv.backupDataDir, name).absolutePath,
+                localPath = File(localDir, name).absolutePath,
                 remoteSize = archive.totalAttachmentSize,
             )
         }

@@ -892,18 +892,20 @@ object BackupOrchestrator {
         val wxBasePath: String,
     )
 
-    /** 本地全量包（按时间升序）。 */
+    /** 本地全量包（按时间升序，包含 过期存档/ 里的旧包，供手动恢复旧存档）。 */
     private fun scanBackupArchives(): List<File> {
-        val dir = File(BackupEnv.backupDataDir)
-        val files = dir.listFiles { f -> f.name.startsWith("wxbackup_full_") && BackupEnv.isArchiveFile(f.name) }
-        return files?.sortedBy { it.lastModified() } ?: emptyList()
+        val dirs = listOf(File(BackupEnv.backupDataDir), File(BackupEnv.backupDataDir, BackupRetention.EXPIRED_DIR_NAME))
+        return dirs.flatMap { dir ->
+            dir.listFiles { f -> f.isFile && f.name.startsWith("wxbackup_full_") && BackupEnv.isArchiveFile(f.name) }?.toList() ?: emptyList()
+        }.sortedBy { it.lastModified() }
     }
 
-    /** 本地增量包（按时间升序）。 */
+    /** 本地增量包（按时间升序，包含 过期存档/ 里的旧包）。 */
     private fun scanIncrArchives(): List<File> {
-        val dir = File(BackupEnv.backupDataDir)
-        val files = dir.listFiles { f -> f.name.startsWith("incr_attachments_") && BackupEnv.isArchiveFile(f.name) }
-        return files?.sortedBy { it.lastModified() } ?: emptyList()
+        val dirs = listOf(File(BackupEnv.backupDataDir), File(BackupEnv.backupDataDir, BackupRetention.EXPIRED_DIR_NAME))
+        return dirs.flatMap { dir ->
+            dir.listFiles { f -> f.isFile && f.name.startsWith("incr_attachments_") && BackupEnv.isArchiveFile(f.name) }?.toList() ?: emptyList()
+        }.sortedBy { it.lastModified() }
     }
 
     /** 包内用户 hash = 第一条路径的 <32位hex>/ 前缀。
@@ -956,21 +958,31 @@ object BackupOrchestrator {
         val target = targetTag?.takeIf { it.isNotBlank() }
             ?.let { t -> (fulls + incrs).firstOrNull { it.name.contains(t) } }
 
+        fun timeOf(f: File): Long = BackupRetention.archiveTimeMillis(f.name, f.lastModified())
+
         val full: File
         val upTo: Long
         when {
             target == null -> { full = fulls.last(); upTo = Long.MAX_VALUE }
-            target.name.startsWith("wxbackup_full_") -> { full = target; upTo = Long.MAX_VALUE }
+            BackupRetention.isFullArchiveName(target.name) -> {
+                full = target
+                // 选定旧全量包时只链到下一个全量包之前，不能把后续全量链的增量混进来
+                val nextFull = fulls.filter { it.absolutePath != target.absolutePath && timeOf(it) > timeOf(target) }
+                    .minByOrNull { timeOf(it) }
+                upTo = nextFull?.let { timeOf(it) - 1 } ?: Long.MAX_VALUE
+            }
             else -> {
                 // 选中的是增量包：回到它所属的全量包，并只应用到它为止
-                full = fulls.lastOrNull { it.lastModified() <= target.lastModified() } ?: return null
-                upTo = target.lastModified()
+                full = fulls.lastOrNull { timeOf(it) <= timeOf(target) } ?: return null
+                upTo = timeOf(target)
             }
         }
 
         val (hash, password) = parseMetadata(full) ?: return null
+        val fullTime = timeOf(full)
         val chain = incrs.filter {
-            it.lastModified() > full.lastModified() && it.lastModified() <= upTo && packageHasHash(it, hash)
+            val t = timeOf(it)
+            t > fullTime && t <= upTo && packageHasHash(it, hash)
         }
         val wxPaths = WeChatSourceResolver.findWxPaths()
         val wxBasePath = wxPaths.firstOrNull { WeChatSourceResolver.extractUserHash(it) == hash }
