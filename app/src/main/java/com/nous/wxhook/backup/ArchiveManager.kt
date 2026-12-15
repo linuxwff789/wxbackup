@@ -204,7 +204,7 @@ object ArchiveManager {
 
     /** 过滤解压缓存目录和临时目录，避免把 extracted_* / tmp 显示成存档。 */
     fun isArchiveDirCandidate(name: String): Boolean =
-        !name.startsWith("extracted_") && name != "tmp"
+        !name.startsWith("extracted_") && name != "tmp" && name != BackupRetention.EXPIRED_DIR_NAME
 
     private fun readArchiveInfo(dir: File): ArchiveInfo? {
         val hash = dir.name

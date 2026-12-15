@@ -1,6 +1,7 @@
 package com.nous.wxhook.sync
 
 import com.nous.wxhook.backup.BackupEnv
+import com.nous.wxhook.backup.BackupRetention
 import com.nous.wxhook.backup.BackupManifest
 import com.nous.wxhook.root.RootGateways
 import org.json.JSONArray
@@ -282,11 +283,21 @@ object Syncer {
         onProgress?.invoke(Progress("确保远端目录..."))
         kotlinx.coroutines.runBlocking { client.ensureDirectory(config.remotePath) }
 
+        // 2b. 本地整理：只留在最新全量+其后增量，旧链移入本地 过期存档/（避免继续上传过期包）
+        val localMoved = runCatching { BackupRetention.organizeLocal() }.getOrDefault(emptyList())
+        if (localMoved.isNotEmpty()) {
+            onProgress?.invoke(Progress("本地旧存档已移入${BackupRetention.EXPIRED_DIR_NAME}/: ${localMoved.size} 个"))
+        }
+
         // 3. 扫描本地备份文件（或用指定列表）
         val toUpload = specificArchives?.filter { BackupEnv.backupExists(it) && BackupEnv.backupSize(it) > 100L } ?: scanArchives()
         if (toUpload.isEmpty()) {
-            onProgress?.invoke(Progress("无备份包可同步"))
-            return Result(true, message = "无备份包可同步")
+            val expiredMoved = organizeExpiredRemote(client, config, onProgress)
+            val msg = if (expiredMoved > 0) {
+                "无备份包可同步（云端 ${expiredMoved} 个过期存档已移入${BackupRetention.EXPIRED_DIR_NAME}/）"
+            } else "无备份包可同步"
+            onProgress?.invoke(Progress(msg))
+            return Result(true, message = msg)
         }
 
         // 4. 加载已同步记录 + 扫描远端文件
@@ -353,12 +364,68 @@ object Syncer {
         // 6. 保存同步记录
         saveSynced(config, newlySynced)
 
-        val msg = if (uploaded > 0) {
+        // 7. 云端整理：只保留最新全量+其后增量在主目录，旧链移到 过期存档/
+        val expiredMoved = organizeExpiredRemote(client, config, onProgress)
+
+        val msg = (if (uploaded > 0) {
             "增量同步完成: 新上传 $uploaded 个, 跳过 $skipped 个, 共 ${BackupManifest.formatSize(totalBytes)}"
         } else {
             "无需上传: 已有 $skipped 个文件已同步"
-        }
+        }) + if (expiredMoved > 0) "，云端 ${expiredMoved} 个过期存档已移入${BackupRetention.EXPIRED_DIR_NAME}/" else ""
         onProgress?.invoke(Progress(msg))
         return Result(true, uploaded, skipped, totalBytes, msg)
+    }
+
+    /**
+     * 云端整理：保留最新全量包 + 其后的增量包在主目录，其余归档 MOVE 到 过期存档/。
+     * 只处理成功列表和成功移动，任何失败只记录不中断同步。
+     */
+    private fun organizeExpiredRemote(
+        client: CloudClient,
+        config: Config,
+        onProgress: ((Progress) -> Unit)?,
+    ): Int {
+        val base = config.remotePath.trimEnd('/')
+        val listed = try {
+            kotlinx.coroutines.runBlocking { client.list(config.remotePath) }.getOrNull()
+        } catch (_: Throwable) { null } ?: return 0
+
+        data class RemoteArchive(val name: String, val time: Long)
+
+        val archives = listed.mapNotNull { obj ->
+            val name = File(obj.path).name
+            if (!BackupRetention.isArchiveName(name)) null
+            else RemoteArchive(name, BackupRetention.archiveTimeMillis(name, obj.modTime))
+        }
+        val latestFull = archives.filter { BackupRetention.isFullArchiveName(it.name) }
+            .maxWithOrNull(compareBy<RemoteArchive>({ it.time }, { it.name })) ?: return 0
+        val expired = archives.filter { a ->
+            if (a.name == latestFull.name) false
+            else !(BackupRetention.isIncrArchiveName(a.name) && a.time > latestFull.time)
+        }
+        if (expired.isEmpty()) return 0
+
+        val expiredDir = "$base/${BackupRetention.EXPIRED_DIR_NAME}"
+        val ensure = try {
+            kotlinx.coroutines.runBlocking { client.ensureDirectory(expiredDir) }
+        } catch (e: Throwable) { kotlin.Result.failure(e) }
+        if (ensure.isFailure) {
+            android.util.Log.w("wxhook:Sync", "创建云端过期目录失败: ${ensure.exceptionOrNull()?.message}")
+            return 0
+        }
+        onProgress?.invoke(Progress("整理云端旧存档（${expired.size} 个）→ ${BackupRetention.EXPIRED_DIR_NAME}/..."))
+        var moved = 0
+        for (a in expired) {
+            val r = try {
+                kotlinx.coroutines.runBlocking { client.move("$base/${a.name}", expiredDir) }
+            } catch (e: Throwable) { kotlin.Result.failure(e) }
+            if (r.isSuccess) {
+                moved++
+            } else {
+                android.util.Log.w("wxhook:Sync", "云端移动过期存档失败 ${a.name}: ${r.exceptionOrNull()?.message}")
+            }
+        }
+        if (moved > 0) android.util.Log.i("wxhook:Sync", "云端过期存档已移动 $moved/${expired.size} 个")
+        return moved
     }
 }

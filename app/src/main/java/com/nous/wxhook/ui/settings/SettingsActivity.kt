@@ -376,6 +376,7 @@ class SettingsActivity : AppCompatActivity() {
         root.addView(sectionTitle("⏱ 定时备份"))
         timePickerRow("backup_schedule_time", "备份时间")
         editRow("backup_schedule_interval_days", "备份间隔（天）", "1", "1=每天,7=每周")
+        editRow("full_rebuild_interval_days", "全量重建间隔（天）", "10", "默认10天；到期的下一次备份自动重建全量；0=关闭")
         toggleRow("backup_full_enabled", "全量备份", false)
     }
 

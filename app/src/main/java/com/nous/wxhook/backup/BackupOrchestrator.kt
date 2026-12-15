@@ -297,7 +297,10 @@ object BackupOrchestrator {
                 BackupManifest.createRecord(tag, "full", totalFiles, totalSize, "全量备份完成", durationMs = System.currentTimeMillis() - startTime)
             )
 
-            // 6. Cloud sync
+            // 本地保留最新链，旧链移入 过期存档/（整理失败不影响已成功的备份）
+            runCatching { BackupRetention.organizeLocal() }
+                .onFailure { Log.w("wxhook:backup", "本地旧存档整理失败: ${it.message}") }
+            // 6. Cloud sync（Syncer 内同时整理云端旧链）
             cloudSync(callback)
 
             BackupHookLocal.Result(true, "全量备份完成: ${totalFiles}个文件, ${BackupManifest.formatSize(totalSize)}, 包: ${pkgFile.name}")
@@ -309,6 +312,13 @@ object BackupOrchestrator {
     // ── Incremental Backup ──
 
     fun doIncrementalBackup(callback: BackupHookLocal.ProgressCallback? = null): BackupHookLocal.Result {
+        // 每 N 天（默认 10 天，设置页可调）重建一次全量基线：到期的下一次备份直接走全量
+        if (BackupRetention.shouldRebuildFull()) {
+            val days = BackupRetention.rebuildIntervalDays()
+            Log.i("wxhook:backup", "已到全量重建周期（${days}天），本次备份转为全量重建")
+            callback?.onProgress("🔄 已到全量重建周期（${days}天），改为全量备份...", 0, 0)
+            return doFullBackup(callback)
+        }
         val startTime = System.currentTimeMillis()
         Log.e("wxhook:CLICK", "BackupHookLocal.doIncrementalBackup enter")
         return try {
@@ -597,7 +607,10 @@ object BackupOrchestrator {
             RootGateways.runQuiet("rm -rf ${BackupEnv.backupDataDir}/tmp 2>/dev/null")
             RootGateways.run("mkdir -p ${BackupEnv.backupDataDir}/tmp", 5_000)
 
-            // Cloud sync
+            // 本地保留最新链，旧链移入 过期存档/（整理失败不影响已成功的备份）
+            runCatching { BackupRetention.organizeLocal() }
+                .onFailure { Log.w("wxhook:backup", "本地旧存档整理失败: ${it.message}") }
+            // Cloud sync（Syncer 内同时整理云端旧链）
             cloudSync(callback)
 
             // Save state

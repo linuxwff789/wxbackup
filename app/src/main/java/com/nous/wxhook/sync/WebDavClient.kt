@@ -2,6 +2,7 @@ package com.nous.wxhook.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -43,6 +44,9 @@ class WebDavClient(
             }
             r.isEmpty() -> "$base/"
             else -> "$base/${r.trimStart('/')}"
+        }.let { raw ->
+            // 自动编码中文等非 ASCII 路径（过期存档），同时保留已有的 %xx 编码不二次编码
+            try { raw.toHttpUrl().toString() } catch (_: Throwable) { raw }
         }
     }
 
