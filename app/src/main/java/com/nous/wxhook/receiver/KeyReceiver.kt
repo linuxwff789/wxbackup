@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.nous.wxhook.util.CallerGuard
+import com.nous.wxhook.db.DbKeyStore
 
 class KeyReceiver : BroadcastReceiver() {
 
@@ -36,6 +37,7 @@ class KeyReceiver : BroadcastReceiver() {
             .putString("cipher_version", version)
             .apply()
 
+        DbKeyStore.setFromHex(key)
         Log.d(TAG, "Key saved")
     }
 }

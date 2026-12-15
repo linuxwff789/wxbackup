@@ -3,6 +3,7 @@ package com.nous.wxhook.backup
 import android.util.Log
 import com.nous.wxhook.root.RootGateways
 import com.nous.wxhook.core.command.ShellEscaper
+import com.nous.wxhook.db.DbKeyStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -41,7 +42,7 @@ object ArchiveManager {
         val messageRowId: Long = 0,
         val totalAttachmentFiles: Int = 0,
         val totalAttachmentSize: Long = 0,
-        val password: String = "e9cd2ae",
+        val password: String = "",
         val path: String = "",
         val source: String = "local",  // "local" or "cloud"
         // Per-directory breakdown
@@ -155,10 +156,10 @@ object ArchiveManager {
                 .removeSuffix(".tar").removeSuffix(".zst").removeSuffix(".gz")
             val backupTime = state.optLong("lastBackupTime", pkg.lastModified())
 
-            var password = "e9cd2ae"
+            var password = ""
             try {
                 val cfgRaw = RootGateways.readFileFromTar(pkg.absolutePath, "$hash/db_config.json")
-                if (cfgRaw.isNotBlank()) password = JSONObject(cfgRaw).optString("password", password)
+                if (cfgRaw.isNotBlank()) password = JSONObject(cfgRaw).optString("password", "")
             } catch (_: Exception) {}
 
             // 附件统计：读包内 file_manifest.json（大成员，走 TarMemberReader 不过 Binder 回复）
@@ -278,7 +279,7 @@ object ArchiveManager {
             messageRowId = msgCount,
             totalAttachmentFiles = totalFiles,
             totalAttachmentSize = totalSize,
-            password = config.optString("password", "e9cd2ae"),
+            password = config.optString("password", ""),
             path = dir.absolutePath,
             source = "local",
             attachmentCounts = counts,
@@ -505,7 +506,7 @@ object ArchiveManager {
                 backupTimeStr = j.optString("backupTimeStr", formatTime(j.optLong("backupTime", 0))),
                 messageCount = j.optLong("messageCount", 0),
                 messageRowId = j.optLong("messageRowId", 0),
-                password = j.optString("password", "e9cd2ae"),
+                password = j.optString("password", ""),
                 path = j.optString("path", ""),
                 source = j.optString("source", "local"),
                 totalAttachmentFiles = j.optInt("totalAttachmentFiles", 0),
@@ -525,7 +526,14 @@ object ArchiveManager {
         val now = System.currentTimeMillis()
         val cached = phoneStatsCache
         if (cached != null && now - phoneStatsTime < PHONE_STATS_TTL) return cached
-        val pw = password ?: getSelectedArchive()?.password ?: "e9cd2ae"
+        val pw = password?.takeIf { it.isNotBlank() }
+            ?: getSelectedArchive()?.password?.takeIf { it.isNotBlank() }
+            ?: DbKeyStore.get()
+            ?: ArchiveService.getDbPassword().takeIf { it.isNotBlank() }
+        if (pw.isNullOrBlank()) {
+            Log.e(TAG, "getPhoneStats: 未捕获微信密钥，跳过统计")
+            return PhoneStats(0, 0, 0, emptyMap())
+        }
         // SQL 内单引号转义 + 整个 SQL 作为单个 shell 参数转义，归档配置里的密码再也不能注入命令
         val sqlPw = pw.replace("'", "''")
         val pws = "PRAGMA key='$sqlPw';PRAGMA cipher_compatibility=3;PRAGMA cipher_page_size=1024;PRAGMA kdf_iter=4000;PRAGMA cipher_use_hmac=OFF;"

@@ -3,6 +3,7 @@ package com.nous.wxhook
 import android.app.Application
 import com.google.android.material.color.DynamicColors
 import com.nous.wxhook.backup.BackupEnv
+import com.nous.wxhook.db.DbKeyStore
 import com.nous.wxhook.root.RootGateways
 import com.nous.wxhook.root.RootGatewayImpl
 import kotlinx.coroutines.GlobalScope
@@ -24,6 +25,7 @@ class App : Application() {
         // Init shared paths (used by Syncer, ArchiveService, etc.)
         BackupEnv.filesDirPath = filesDir.absolutePath
         BackupEnv.binDir = "/data/local/tmp/wxhook_bin"
+        DbKeyStore.init(this)
 
         // 初始化 RootGateway (带 context，支持 libsu)
         val gateway = RootGatewayImpl(this)

@@ -66,7 +66,7 @@
 | 🔓 **Root** | Magisk 24+（需开启 Zygisk） |
 | 🔌 **LSPosed** | LSPosed v1.9+（Zygisk 模式） |
 | 💬 **微信** | 微信 8.0.74（其他版本可能需适配） |
-| 🔑 **密钥** | `e9cd2ae`（7 字节，由模块自动捕获） |
+| 🔑 **密钥** | 启动微信后由 Xposed 模块自动捕获并传递给 App（仓库/源码中不保存任何密钥） |
 | 🛢️ **SQLCipher** | 参数：`cipher_compatibility=3, page_size=1024, kdf_iter=4000, hmac=OFF` |
 
 ---
@@ -102,7 +102,7 @@ curl -fL -o wxhook-xposed.apk \
 ✅ LSPosed: 模块已注册
 ✅ Xposed Hook: 已加载
 ✅ 微信: 运行中 (pid=...)
-✅ 密钥: key=e9cd2ae
+✅ 密钥: key=<已捕获，运行时从模块获取>
 ```
 
 ### 3. 执行备份
@@ -236,7 +236,7 @@ incr_attachments_20250721_130000.tar.zst  # 增量备份（仅附件）
 若需在外部工具（如 DB Browser for SQLite）中查看备份的数据库：
 
 ```sql
-PRAGMA key = 'e9cd2ae';
+PRAGMA key = '<运行时捕获到的密钥>';
 PRAGMA cipher_compatibility = 3;
 PRAGMA cipher_page_size = 1024;
 PRAGMA kdf_iter = 4000;

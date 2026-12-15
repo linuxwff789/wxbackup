@@ -18,6 +18,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.textview.MaterialTextView
 import com.nous.wxhook.db.MessageParser
+import com.nous.wxhook.db.DbKeyStore
+import com.nous.wxhook.backup.ArchiveService
 import com.nous.wxhook.root.RootGateways
 import com.nous.wxhook.ui.M3
 import java.io.File
@@ -46,6 +48,9 @@ class ChatDetailActivity : AppCompatActivity() {
     private var talker = ""
     private var nickname = ""
     var dbPath = "/sdcard/Download/EnMicroMsg.db"
+
+    private fun resolveDbKey(): String? =
+        DbKeyStore.get(this) ?: ArchiveService.getDbPassword().takeIf { it.isNotBlank() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,7 +112,13 @@ class ChatDetailActivity : AppCompatActivity() {
     private fun loadMessages() {
         Thread {
             try {
-                val key = "e9cd2ae"
+                val key = resolveDbKey()
+                if (key.isNullOrBlank()) {
+                    handler.post { setContentView(M3.body(this@ChatDetailActivity, "未捕获微信密钥，请先重启微信").apply {
+                        gravity = Gravity.CENTER
+                    }) }
+                    return@Thread
+                }
                 if (!File(dbPath).exists()) {
                     handler.post { setContentView(M3.body(this@ChatDetailActivity, "数据库不存在").apply {
                         gravity = Gravity.CENTER
@@ -193,7 +204,11 @@ class ChatDetailActivity : AppCompatActivity() {
     private fun searchInConversation(talker: String, keyword: String, callback: (List<ChatMessage>) -> Unit) {
         Thread {
             try {
-                val key = "e9cd2ae"
+                val key = resolveDbKey()
+                if (key.isNullOrBlank()) {
+                    handler.post { callback(emptyList()) }
+                    return@Thread
+                }
                 val dbPath = this.dbPath
                 val tag = System.currentTimeMillis().toString()
                 val sqlFile = File(cacheDir, "sr_${tag}.sql")
@@ -592,7 +607,11 @@ class MessageAdapter(
 
         Thread {
             try {
-                val key = "e9cd2ae"
+                val key = DbKeyStore.get() ?: ArchiveService.getDbPassword().takeIf { it.isNotBlank() }
+                if (key.isNullOrBlank()) {
+                    handler.post { infoTv.text = "未捕获微信密钥" }
+                    return@Thread
+                }
                 val tag = System.currentTimeMillis().toString()
                 val sqlFile = File(cacheDir, "fi_${tag}.sql")
                 sqlFile.writeText(
@@ -651,10 +670,14 @@ class MessageAdapter(
                      "/data/local/libedit.so:/data/local/libncursesw.so.6 /data/local/sqlcipher"
             val d = activity.dbPath
             try {
+                val key = DbKeyStore.get(activity)
+                    ?: ArchiveService.getDbPassword().takeIf { it.isNotBlank() }
+                    ?: return@getOrPut wxid
                 val f = File(cacheDir, "nn_${wxid.hashCode()}.sql")
                 val safeWxid = wxid.replace("'", "''")
+                val sqlKey = key.replace("'", "''")
                 f.writeText(
-                    "PRAGMA key='e9cd2ae';PRAGMA cipher_compatibility=3;" +
+                    "PRAGMA key='$sqlKey';PRAGMA cipher_compatibility=3;" +
                     "PRAGMA cipher_page_size=1024;PRAGMA kdf_iter=4000;" +
                     "PRAGMA cipher_use_hmac=OFF;" +
                     "SELECT nickname FROM rcontact WHERE username='$safeWxid' LIMIT 1;"

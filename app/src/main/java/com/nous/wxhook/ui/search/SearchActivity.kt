@@ -12,6 +12,8 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.nous.wxhook.db.WxHookProvider
+import com.nous.wxhook.db.DbKeyStore
+import com.nous.wxhook.core.command.ShellEscaper
 import com.nous.wxhook.root.RootGateways
 import com.nous.wxhook.ui.M3
 import java.io.File
@@ -83,20 +85,20 @@ class SearchActivity : AppCompatActivity() {
                 if (cursor != null && cursor.moveToFirst()) {
                     val hex = cursor.getString(cursor.getColumnIndexOrThrow("key"))
                     cursor.close()
-                    if (hex != null) key = hex.chunked(2).map { it.toInt(16).toChar() }.joinToString("")
+                    if (hex != null) key = DbKeyStore.decodeHexKey(hex)
                 }
             } catch (_: Exception) {}
             if (key == null) { handler.post { resultView.text = "❌ 未捕获密钥" }; return@Thread }
             val dbPath = "/sdcard/Download/EnMicroMsg.db"
             if (!File(dbPath).exists()) { handler.post { resultView.text = "❌ 数据库不存在" }; return@Thread }
-            val sqlFile = "/data/local/tmp/_search_${System.currentTimeMillis()}.sql"
+            val sqlFile = File(cacheDir, "_search_${System.currentTimeMillis()}.sql")
             try {
                 val safeKw = keyword.replace("'", "''")
-                File(sqlFile).writeText("PRAGMA key='$key';PRAGMA cipher_compatibility=3;PRAGMA cipher_page_size=1024;PRAGMA kdf_iter=4000;PRAGMA cipher_use_hmac=OFF;SELECT talker,type,content,createTime,isSend FROM message WHERE content LIKE '%$safeKw%' ORDER BY createTime DESC LIMIT 100;")
-                RootGateways.run("chmod 666 $sqlFile")
+                val sqlKey = key.replace("'", "''")
+                sqlFile.writeText("PRAGMA key='$sqlKey';PRAGMA cipher_compatibility=3;PRAGMA cipher_page_size=1024;PRAGMA kdf_iter=4000;PRAGMA cipher_use_hmac=OFF;SELECT talker,type,content,createTime,isSend FROM message WHERE content LIKE '%$safeKw%' ORDER BY createTime DESC LIMIT 100;")
                 val sc = "LD_PRELOAD=/data/local/libz.so.1:/data/local/libcrypto.so.3:/data/local/libedit.so:/data/local/libncursesw.so.6 /data/local/sqlcipher"
-                val output = RootGateways.runQuiet("$sc '$dbPath' < '$sqlFile'")
-                RootGateways.run("rm -f $sqlFile")
+                val output = RootGateways.runQuiet("$sc ${ShellEscaper.quote(dbPath)} < ${ShellEscaper.quote(sqlFile.absolutePath)}")
+                sqlFile.delete()
                 val sb = StringBuilder()
                 val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
                 val lines = output.lines().filter { it.contains("|") && !it.startsWith("ok") }
@@ -115,7 +117,7 @@ class SearchActivity : AppCompatActivity() {
                     }
                 }
                 handler.post { resultView.text = sb.toString() }
-            } catch (e: Exception) { RootGateways.run("rm -f $sqlFile"); handler.post { resultView.text = "错误: ${e.message}" } }
+            } catch (e: Exception) { runCatching { sqlFile.delete() }; handler.post { resultView.text = "错误: ${e.message}" } }
         }.start()
     }
 }

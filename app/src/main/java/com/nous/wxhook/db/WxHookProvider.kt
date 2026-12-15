@@ -67,6 +67,7 @@ class WxHookProvider : ContentProvider() {
             val key = values.getAsString("key")
             if (key != null) {
                 setKey(key)
+                DbKeyStore.setFromHex(key)
 
                 // Save to shared_prefs with commit() (synchronous)
                 try {

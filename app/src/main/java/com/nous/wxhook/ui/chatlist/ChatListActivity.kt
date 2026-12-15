@@ -19,6 +19,8 @@ import com.google.android.material.textview.MaterialTextView
 import com.nous.wxhook.backup.NativeArchive
 import com.nous.wxhook.backup.WeChatSourceResolver
 import com.nous.wxhook.core.command.ShellEscaper
+import com.nous.wxhook.db.DbKeyStore
+import com.nous.wxhook.backup.ArchiveService
 import com.nous.wxhook.root.RootGateways
 import com.nous.wxhook.ui.M3
 import java.io.File
@@ -338,12 +340,9 @@ class ChatListActivity : AppCompatActivity() {
 
     private fun q(value: String): String = ShellEscaper.quote(value)
 
-    /** 优先用插件捕获并保存的密钥，读不到再退回历史默认值。 */
-    private fun dbKey(): String {
-        val prefs = getSharedPreferences("wxhook", MODE_PRIVATE)
-        val saved = prefs.getString("last_key", null)?.trim().orEmpty()
-        return if (saved.isNotEmpty()) saved else "e9cd2ae"
-    }
+    /** 只用插件运行时捕获的密钥；未捕获返回 null（不再有硬编码默认密钥）。 */
+    private fun dbKey(): String? =
+        DbKeyStore.get(this) ?: ArchiveService.getDbPassword().takeIf { it.isNotBlank() }
 
     /** 从当前 currentDbPath 加载会话列表 */
     private fun loadConversations() {
@@ -362,7 +361,16 @@ class ChatListActivity : AppCompatActivity() {
                 val sqlFile = File(cacheDir, "cl_${tag}.sql")
                 val isEncrypted = dbPath.startsWith("/sdcard/") && dbPath.contains("EnMicroMsg")
                 val prg = if (isEncrypted) {
-                    val sqlKey = dbKey().replace("'", "''")
+                    val key = dbKey()
+                    if (key.isNullOrBlank()) {
+                        post {
+                            progressBar.visibility = View.GONE
+                            emptyView.text = "未捕获微信密钥，请先重启微信让模块捕获"
+                            emptyView.visibility = View.VISIBLE
+                        }
+                        return@Thread
+                    }
+                    val sqlKey = key.replace("'", "''")
                     "PRAGMA key='$sqlKey';PRAGMA cipher_compatibility=3;PRAGMA cipher_page_size=1024;PRAGMA kdf_iter=4000;PRAGMA cipher_use_hmac=OFF;"
                 } else ""
 

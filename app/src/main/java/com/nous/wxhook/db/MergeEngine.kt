@@ -2,6 +2,7 @@ package com.nous.wxhook.db
 
 import android.util.Log
 import com.nous.wxhook.core.command.ShellEscaper
+import com.nous.wxhook.backup.ArchiveService
 import com.nous.wxhook.root.RootGateways
 import java.io.File
 
@@ -23,7 +24,7 @@ object MergeEngine {
 
     data class MergeConfig(
         val strategy: MergeStrategy = MergeStrategy.UNION,
-        val key: String = "e9cd2ae"
+        val key: String? = null
     )
 
     data class MergeResult(
@@ -72,9 +73,15 @@ PRAGMA cipher_use_hmac=OFF;
         config: MergeConfig = MergeConfig()
     ): MergeResult {
         Log.i(TAG, "Merge: $baseDbPath + $overlayDbPath -> $outputPath (${config.strategy})")
+        val key = config.key?.takeIf { it.isNotBlank() }
+            ?: DbKeyStore.get()
+            ?: ArchiveService.getDbPassword().takeIf { it.isNotBlank() }
+        if (key.isNullOrBlank()) {
+            return MergeResult(0, 0, 0, listOf("未捕获微信数据库密钥"), outputPath)
+        }
 
-        val baseCount = cliCount(baseDbPath, config.key)
-        val overlayCount = cliCount(overlayDbPath, config.key)
+        val baseCount = cliCount(baseDbPath, key)
+        val overlayCount = cliCount(overlayDbPath, key)
         if (baseCount < 0 || overlayCount < 0) {
             return MergeResult(0, 0, 0, listOf("DB not accessible"), outputPath)
         }
@@ -93,7 +100,7 @@ PRAGMA cipher_use_hmac=OFF;
         val runSqlFile = File("/data/local/tmp/_mg_run_$tag.sql")
         try {
             dumpSqlFile.writeText(
-                prg(config.key) + """
+                prg(key) + """
 .mode insert message
 .output '${dumpFile.absolutePath}'
 SELECT * FROM message;
@@ -132,7 +139,7 @@ SELECT * FROM message;
             // Phase 3: 整体事务内执行，避免每条 INSERT 单独提交（慢且留下半合并状态）
             iorFile.restrictPermissions()
             runSqlFile.writeText(
-                prg(config.key) + "\nBEGIN;\n.read '${iorFile.absolutePath}'\nCOMMIT;\nSELECT changes();\n"
+                prg(key) + "\nBEGIN;\n.read '${iorFile.absolutePath}'\nCOMMIT;\nSELECT changes();\n"
             )
             runSqlFile.restrictPermissions()
             val changes = try {

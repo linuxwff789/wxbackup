@@ -21,30 +21,30 @@ object ArchiveService {
 
     fun getDbPassword(): String {
         if (cachedPassword != null) return cachedPassword!!
+        // 1. 应用内已捕获并缓存的密钥（KeyReceiver / WxHookProvider / DbKeyStore）
+        com.nous.wxhook.db.DbKeyStore.get()?.let {
+            cachedPassword = it
+            return it
+        }
         cachedPassword = try {
-            // Key written by Xposed hook to WeChat's files dir
+            // 2. Key written by Xposed hook to WeChat's files dir（运行时捕获，不在代码中保存）
             val mmFiles = runCatching {
                 val pid = com.nous.wxhook.backup.TargetAppController.findWeChatPid()
                 if (pid != null) "/proc/$pid/root/data/data/com.tencent.mm/files"
                 else "/data/data/com.tencent.mm/files"
             }.getOrDefault("/data/data/com.tencent.mm/files")
             val raw = BackupEnv.suOut("cat $mmFiles/.wechat_key 2>/dev/null")
-            // Parse key=hex format: key=65396364326165 → e9cd2ae
+            // Parse key=hex format: 把 hex 编码的密钥字节解码为 SQLCipher PRAGMA 字符串
             val keyLine = raw.lines().firstOrNull { it.startsWith("key=") }
-            if (keyLine != null) {
-                val hex = keyLine.removePrefix("key=").trim()
-                var pwd = ""
-                for (i in hex.indices step 2) {
-                    if (i + 1 < hex.length) {
-                        val byte = hex.substring(i, i + 2).toIntOrNull(16) ?: continue
-                        if (byte > 0) pwd += byte.toChar()
-                    }
-                }
-                if (pwd.isNotEmpty()) pwd else hex
+            val decoded = if (keyLine != null) {
+                com.nous.wxhook.db.DbKeyStore.decodeHexKey(keyLine.removePrefix("key=").trim())
             } else {
+                // 3. 旧归档 db_config.json 里的运行期存档密钥（不是源码默认值）
                 val cfg = File(BackupEnv.backupDir, "db_config.json")
-                if (cfg.exists()) JSONObject(cfg.readText()).optString("password", "") else ""
+                if (cfg.exists()) JSONObject(cfg.readText()).optString("password", "").takeIf { it.isNotBlank() } else null
             }
+            if (decoded != null) com.nous.wxhook.db.DbKeyStore.remember(decoded)
+            decoded.orEmpty()
         } catch (_: Exception) { "" }
         return cachedPassword ?: ""
     }

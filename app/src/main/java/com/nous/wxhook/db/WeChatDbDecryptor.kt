@@ -12,7 +12,7 @@ private const val SQLCIPHER = "LD_PRELOAD=/data/local/libz.so.1:/data/local/libc
 /**
  * WeChat EnMicroMsg.db tools.
  *
- * PRAGMA key = e9cd2ae
+ * PRAGMA key = <运行期由插件捕获的密钥>（代码中不保存任何默认密钥）
  * cipher_compatibility = 3, page_size = 1024, kdf_iter = 4000, hmac = OFF
  */
 object WeChatDbDecryptor {
@@ -22,7 +22,7 @@ object WeChatDbDecryptor {
     private const val DB_HASH_DIR = "6d1f34a5edc49e8b6d238141b2d004f3"
 
     data class DbConfig(
-        val key: String = "e9cd2ae",
+        val key: String? = null,
         val cipherCompatibility: Int = 3,
         val pageSize: Int = 1024,
         val kdfIter: Int = 4000,
@@ -38,6 +38,11 @@ object WeChatDbDecryptor {
         val messageCount: Long = 0
     )
 
+    private fun resolveKey(key: String?): String? =
+        key?.takeIf { it.isNotBlank() }
+            ?: DbKeyStore.get()
+            ?: com.nous.wxhook.backup.ArchiveService.getDbPassword().takeIf { it.isNotBlank() }
+
     private fun prg(key: String) = """
 PRAGMA key='$key';
 PRAGMA cipher_compatibility=3;
@@ -52,10 +57,12 @@ PRAGMA cipher_use_hmac=OFF;
      * Run a single SQL query against a decrypted DB via sqlcipher CLI.
      * Returns the last line of output, or null on failure.
      */
-    fun cliQuery(dbPath: String, query: String, key: String = "e9cd2ae"): String? {
+    fun cliQuery(dbPath: String, query: String, key: String? = null): String? {
+        val k = resolveKey(key) ?: return null
         return try {
-            val sql = prg(key) + query
+            val sql = prg(k) + query
             val tmp = File("/data/local/tmp/_q_tmp.sql").apply { writeText(sql) }
+            tmp.setReadable(false, false); tmp.setReadable(true, true)
             val out = RootGateways.runQuiet("$SQLCIPHER '$dbPath' < '${tmp.absolutePath}' 2>/dev/null | tail -1").trim()
             tmp.delete()
             out.ifBlank { null }
@@ -65,16 +72,18 @@ PRAGMA cipher_use_hmac=OFF;
     }
 
     /** Count rows in the given table via CLI. */
-    fun cliCount(dbPath: String, table: String = "message", key: String = "e9cd2ae"): Long {
-        val r = cliQuery(dbPath, "SELECT count(*) FROM $table;", key)
+    fun cliCount(dbPath: String, table: String = "message", key: String? = null): Long {
+        val k = resolveKey(key) ?: return -1L
+        val r = cliQuery(dbPath, "SELECT count(*) FROM $table;", k)
         return r?.toLongOrNull() ?: -1L
     }
 
     /** Get row counts for known tables via CLI. */
-    fun cliGetStats(dbPath: String, key: String = "e9cd2ae"): Map<String, Long> {
+    fun cliGetStats(dbPath: String, key: String? = null): Map<String, Long> {
+        val k = resolveKey(key) ?: return emptyMap()
         val stats = mutableMapOf<String, Long>()
         for (t in listOf("message", "rcontact", "rconversation", "ImgInfo2", "VoiceInfo")) {
-            stats[t] = cliCount(dbPath, t, key)
+            stats[t] = cliCount(dbPath, t, k)
         }
         return stats
     }
@@ -89,9 +98,10 @@ PRAGMA cipher_use_hmac=OFF;
     @Deprecated("Use cliQuery — Android SQLite cannot open SQLCipher DBs")
     fun openDecryptedDb(dbPath: String, config: DbConfig = DbConfig()): SQLiteDatabase? {
         Log.w(TAG, "openDecryptedDb() uses Android SQLite — won't open SQLCipher DB. Use cliQuery instead.")
+        val resolvedKey = resolveKey(config.key) ?: return null
         return try {
             val sql = buildString {
-                append("PRAGMA key = '${config.key}'; ")
+                append("PRAGMA key = '${resolvedKey.replace("'", "''")}'; ")
                 append("PRAGMA cipher_compatibility = ${config.cipherCompatibility}; ")
                 append("PRAGMA cipher_page_size = ${config.pageSize}; ")
                 append("PRAGMA kdf_iter = ${config.kdfIter}; ")
