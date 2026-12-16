@@ -6,6 +6,7 @@ import com.nous.wxshared.ForwardProtocol
 import com.nous.wxshared.ForwardProtocol.Conversation
 import com.nous.wxshared.ForwardProtocol.ForwardBatch
 import com.nous.wxshared.ForwardProtocol.ForwardMessage
+import com.nous.wxhook.xposed.util.TrustedBroadcast
 import de.robv.android.xposed.XposedBridge
 import java.io.File
 import java.lang.reflect.Proxy
@@ -933,7 +934,8 @@ object WxDownloader {
                 messages = msgs.map { it.first },
                 update = true
             )
-            ctx.sendBroadcast(
+            TrustedBroadcast.send(
+                ctx,
                 Intent(ForwardProtocol.ACTION_RECEIVE_BATCH).apply {
                     setPackage(ForwardSender.TARGET_PKG)
                     putExtra(ForwardProtocol.EXTRA_BATCH_JSON, batch.encode())

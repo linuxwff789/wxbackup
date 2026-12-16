@@ -23,7 +23,7 @@ class BatchReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ForwardProtocol.ACTION_RECEIVE_BATCH) return
-        if (!CallerGuard.isTrustedBroadcast(context, this, allowShellOrRoot = true)) {
+        if (!CallerGuard.isTrustedBroadcast(context, this, intent, allowShellOrRoot = true)) {
             android.util.Log.w(TAG, "rejected batch broadcast from untrusted uid")
             return
         }

@@ -9,7 +9,7 @@ import com.nous.wxhook.util.CallerGuard
 class RebuildReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != "com.nous.wxhook.REBUILD") return
-        if (!CallerGuard.isTrustedBroadcast(context, this, allowShellOrRoot = true)) {
+        if (!CallerGuard.isTrustedBroadcast(context, this, intent, allowShellOrRoot = true)) {
             android.util.Log.w("wxhook:rebuild", "rejected REBUILD from untrusted uid")
             return
         }

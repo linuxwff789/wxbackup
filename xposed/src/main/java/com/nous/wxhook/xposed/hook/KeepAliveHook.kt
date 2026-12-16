@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import com.nous.wxhook.xposed.util.TrustedBroadcast
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.callbacks.XC_LoadPackage
@@ -45,19 +46,9 @@ object KeepAliveHook {
                     val context = param.args[0] as? Context ?: return
                     ctx = context
 
-                    // 微信启动后开始定时器
-                    val app = context as android.app.Application
-                    app.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
-                        override fun onActivityCreated(activity: android.app.Activity, bundle: android.os.Bundle?) {
-                            startScheduler(context)
-                        }
-                        override fun onActivityStarted(a: android.app.Activity) {}
-                        override fun onActivityResumed(a: android.app.Activity) {}
-                        override fun onActivityPaused(a: android.app.Activity) {}
-                        override fun onActivityStopped(a: android.app.Activity) {}
-                        override fun onActivitySaveInstanceState(a: android.app.Activity, b: android.os.Bundle) {}
-                        override fun onActivityDestroyed(a: android.app.Activity) {}
-                    })
+                    // 微信进程一起来就启动定时器（以前等 Activity 创建，微信后台复活时
+                    // 永远不创建 Activity，保活 PING/兜底定时就静默失效）
+                    startScheduler(context)
                 }
             }
         )
@@ -82,7 +73,7 @@ object KeepAliveHook {
         // 1. 发 PING（保活 + 触发 App 写 /data/local/tmp/ 下的配置）
         try {
             val pingIntent = Intent(ACTION_PING).apply { setPackage(WXHOOK_PKG) }
-            context.sendBroadcast(pingIntent)
+            TrustedBroadcast.send(context, pingIntent)
         } catch (e: Exception) {
             XposedBridge.log("$TAG PING 失败: ${e.message}")
         }
@@ -168,12 +159,12 @@ object KeepAliveHook {
             val backupFull = fullKey != null && schedule.optBoolean(fullKey, false)
             val type = if (backupFull) "full" else "incremental"
             XposedBridge.log("$TAG 触发定时备份（$type）")
-            context.sendBroadcast(Intent(action).apply {
+            TrustedBroadcast.send(context, Intent(action).apply {
                 setPackage(WXHOOK_PKG); putExtra("type", type)
             })
         } else {
             XposedBridge.log("$TAG 触发定时同步")
-            context.sendBroadcast(Intent(action).apply { setPackage(WXHOOK_PKG) })
+            TrustedBroadcast.send(context, Intent(action).apply { setPackage(WXHOOK_PKG) })
         }
     }
 

@@ -2,6 +2,7 @@ package com.nous.wxhook.xposed.hook
 
 import android.content.Context
 import android.content.Intent
+import com.nous.wxhook.xposed.util.TrustedBroadcast
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -201,7 +202,7 @@ object MessageHook {
                 putExtra("createTime", createTime)
                 putExtra("isSend", isSend)
             }
-            ctx.sendBroadcast(intent)
+            TrustedBroadcast.send(ctx, intent)
         } catch (_: Throwable) {}
     }
 }

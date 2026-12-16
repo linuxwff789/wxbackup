@@ -10,6 +10,7 @@ import com.nous.wxshared.ForwardProtocol.Conversation
 import com.nous.wxshared.ForwardProtocol.ForwardBatch
 import com.nous.wxshared.ForwardProtocol.ForwardMessage
 import com.nous.wxshared.WxMessageParser
+import com.nous.wxhook.xposed.util.TrustedBroadcast
 import de.robv.android.xposed.XposedBridge
 import java.io.File
 
@@ -208,8 +209,7 @@ object ForwardSender {
                 putExtra(ForwardProtocol.EXTRA_SOURCE, ForwardProtocol.SOURCE_WECHAT)
                 addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             }
-            ctx?.sendBroadcast(intent)
-            delivered = ctx != null
+            delivered = ctx != null && TrustedBroadcast.send(ctx, intent)
         } catch (e: Throwable) {
             XposedBridge.log("$TAG sendBroadcast failed: ${e.message}")
         }
@@ -311,7 +311,7 @@ object ForwardSender {
                         putExtra(ForwardProtocol.EXTRA_CHUNK_JSON, chunk.encode())
                         addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
                     }
-                    ctx.sendBroadcast(intent)
+                    TrustedBroadcast.send(ctx, intent)
                 }
             }
             true
@@ -489,7 +489,7 @@ object ForwardSender {
                 putExtra(ForwardProtocol.EXTRA_SOURCE, ForwardProtocol.SOURCE_WECHAT)
                 addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             }
-            ctx.sendBroadcast(intent)
+            TrustedBroadcast.send(ctx, intent)
         } catch (e: Throwable) {
             XposedBridge.log("$TAG forwardList broadcast failed: ${e.message}")
         }

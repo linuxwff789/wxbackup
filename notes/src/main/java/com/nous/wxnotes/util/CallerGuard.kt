@@ -2,6 +2,7 @@ package com.nous.wxnotes.util
 
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
 import android.os.Binder
 import android.os.Build
 import android.os.Process
@@ -38,14 +39,24 @@ object CallerGuard {
         return false
     }
 
+    // Intent.FLAG_RECEIVER_FROM_SHELL（@hide，0x00400000）：参考 app 模块 CallerGuard 的说明。
+    private const val FLAG_RECEIVER_FROM_SHELL = 0x00400000
+
     fun isTrustedBroadcast(
         context: Context,
         receiver: BroadcastReceiver,
+        intent: Intent?,
         allowShellOrRoot: Boolean = false,
         allowSystem: Boolean = false,
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return true
-        val uid = try { receiver.sentFromUid } catch (_: Throwable) { -1 }
+        if (allowShellOrRoot && intent != null &&
+            (intent.flags and FLAG_RECEIVER_FROM_SHELL) != 0) return true
+        val uid = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) receiver.sentFromUid else -1
+        } catch (_: Throwable) {
+            -1
+        }
         if (isWeChatUid(context, uid)) return true
         if (allowShellOrRoot && (uid == ROOT_UID || uid == SHELL_UID)) return true
         if (allowSystem && uid == SYSTEM_UID) return true

@@ -21,7 +21,7 @@ class ChunkReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ForwardProtocol.ACTION_RECEIVE_CHUNK) return
-        if (!CallerGuard.isTrustedBroadcast(context, this, allowShellOrRoot = true)) {
+        if (!CallerGuard.isTrustedBroadcast(context, this, intent, allowShellOrRoot = true)) {
             android.util.Log.w(TAG, "rejected chunk broadcast from untrusted uid")
             return
         }

@@ -15,7 +15,7 @@ class KeyReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != "com.nous.wxhook.KEY_CAPTURED") return
-        if (!CallerGuard.isTrustedBroadcast(context, this)) {
+        if (!CallerGuard.isTrustedBroadcast(context, this, intent)) {
             Log.w(TAG, "rejected KEY_CAPTURED from untrusted uid")
             return
         }

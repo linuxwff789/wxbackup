@@ -24,9 +24,12 @@ object ScheduleManager {
     private const val TAG = "wxhook:ScheduleMgr"
     private const val REQUEST_BACKUP = 2001
     private const val REQUEST_SYNC = 2002
+    private const val PREFS = "wxhook_schedule"
+    private const val KEY_ALARM_TOKEN = "alarm_token"
 
     const val ACTION_ALARM_BACKUP = "com.nous.wxhook.ALARM_BACKUP"
     const val ACTION_ALARM_SYNC = "com.nous.wxhook.ALARM_SYNC"
+    const val EXTRA_ALARM_TOKEN = "com.nous.wxhook.extra.ALARM_TOKEN"
 
     /**
      * 读取配置并设置/更新所有定时闹钟。
@@ -64,9 +67,39 @@ object ScheduleManager {
      * 取消所有定时闹钟。
      */
     fun cancelAll(context: Context) {
-        cancelAlarm(context, REQUEST_BACKUP)
-        cancelAlarm(context, REQUEST_SYNC)
+        cancelAlarm(context, REQUEST_BACKUP, ACTION_ALARM_BACKUP)
+        cancelAlarm(context, REQUEST_SYNC, ACTION_ALARM_SYNC)
         Log.i(TAG, "所有定时已取消")
+    }
+
+    /**
+     * AlarmManager 发来的 PendingIntent 广播在 Android 14 上 sentFromUid 也是 -1
+     * （系统不会为 PendingIntent 开启 shareIdentity），无法按发送方 uid 校验。
+     * 改为校验私有随机 token：只有本应用创建的不可变 PendingIntent 才带有它。
+     */
+    fun isTrustedAlarmIntent(context: Context, intent: Intent): Boolean {
+        return try {
+            val expected = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_ALARM_TOKEN, null)
+            val actual = intent.getStringExtra(EXTRA_ALARM_TOKEN)
+            if (expected.isNullOrEmpty() || actual.isNullOrEmpty()) return false
+            java.security.MessageDigest.isEqual(
+                expected.toByteArray(Charsets.UTF_8),
+                actual.toByteArray(Charsets.UTF_8)
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun alarmToken(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.getString(KEY_ALARM_TOKEN, null)?.takeIf { it.isNotEmpty() }?.let { return it }
+        val bytes = ByteArray(24)
+        java.security.SecureRandom().nextBytes(bytes)
+        val token = bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString(KEY_ALARM_TOKEN, token).commit()
+        return token
     }
 
     // ── 内部实现 ──
@@ -82,8 +115,8 @@ object ScheduleManager {
     ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
 
-        // 先取消旧闹钟
-        cancelAlarm(context, requestCode)
+        // 先取消旧闹钟（必须用相同 action+package+requestCode 才能匹配到 PendingIntent）
+        cancelAlarm(context, requestCode, action)
 
         // 时间为空 → 关闭
         if (timeStr.isBlank()) {
@@ -103,6 +136,7 @@ object ScheduleManager {
         if (action == ACTION_ALARM_BACKUP) {
             intent.putExtra("type", if (fullBackup) "full" else "incremental")
         }
+        intent.putExtra(EXTRA_ALARM_TOKEN, alarmToken(context))
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         else
@@ -176,9 +210,9 @@ object ScheduleManager {
         true
     }
 
-    private fun cancelAlarm(context: Context, requestCode: Int) {
+    private fun cancelAlarm(context: Context, requestCode: Int, action: String) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val intent = Intent(context.applicationContext.packageName)
+        val intent = Intent(action).setPackage(context.packageName)
         val pi = PendingIntent.getBroadcast(
             context, requestCode, intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE

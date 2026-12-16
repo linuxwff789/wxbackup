@@ -22,7 +22,7 @@ class DebugReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
-        if (!CallerGuard.isTrustedBroadcast(context, this, allowShellOrRoot = true)) {
+        if (!CallerGuard.isTrustedBroadcast(context, this, intent, allowShellOrRoot = true)) {
             Log.w(TAG, "rejected debug cmd from untrusted uid")
             return
         }

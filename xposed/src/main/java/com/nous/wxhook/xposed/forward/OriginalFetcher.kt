@@ -11,6 +11,7 @@ import com.nous.wxshared.ForwardProtocol
 import com.nous.wxshared.ForwardProtocol.Conversation
 import com.nous.wxshared.ForwardProtocol.ForwardBatch
 import com.nous.wxshared.ForwardProtocol.ForwardMessage
+import com.nous.wxhook.xposed.util.TrustedBroadcast
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import java.io.File
@@ -192,7 +193,7 @@ object OriginalFetcher {
                 putExtra(ForwardProtocol.EXTRA_SOURCE, ForwardProtocol.SOURCE_WECHAT)
                 addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             }
-            act.sendBroadcast(intent)
+            TrustedBroadcast.send(act, intent)
             XposedBridge.log("$TAG published original md5=${p.md5} size=$len")
         } catch (e: Throwable) {
             XposedBridge.log("$TAG publish failed: ${e.message}")

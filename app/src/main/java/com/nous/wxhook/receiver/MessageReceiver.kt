@@ -8,7 +8,7 @@ import com.nous.wxhook.util.CallerGuard
 class MessageReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != "com.nous.wxhook.MESSAGE") return
-        if (!CallerGuard.isTrustedBroadcast(context, this)) return
+        if (!CallerGuard.isTrustedBroadcast(context, this, intent)) return
         val talker = intent.getStringExtra("talker") ?: return
         val content = intent.getStringExtra("content") ?: ""
         val type = intent.getIntExtra("type", 0)
